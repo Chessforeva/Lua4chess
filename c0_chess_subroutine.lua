@@ -1548,6 +1548,10 @@ c0_LuaChess.c0_PG_sh = "";
 
 c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text,"  ", " " )
 
+c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text, "\r", " " )
+c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text, "\n", " " )
+c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text, "\t", " " )
+
 local str2=c0_LuaChess.PGN_text
 
 while(true) do
