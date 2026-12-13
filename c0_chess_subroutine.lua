@@ -1,4 +1,6 @@
-﻿-- Lua (www.lua.org) for chess logic with samples
+-- Reviewed by Claude dec.2026
+
+-- Lua (www.lua.org) for chess logic with samples
 -- Board in variables, moves, FEN & PGN functions
 -- A ready code for free usage in any type of project
 -- no clock, no chess engine
@@ -9,6 +11,7 @@
 
 -- This way the class c0_LuaChess is defined (similar)
 -- Can be substituted as needed (module,library,object,class,etc...)
+
 
 c0_LuaChess={}
 
@@ -46,7 +49,7 @@ c0_LuaChess.c0_PG_viewer = true
 
 c0_LuaChess.c0_PG_1 = ""
 
-c0_LuaChess.c0_PGN_header= {nil}
+c0_LuaChess.c0_PGN_header = ""   -- FIX: was a table, export crashed before any parsing
 
 c0_LuaChess.c0_PGN_short = true;
 c0_LuaChess.c0_PG_sh = "";
@@ -55,6 +58,93 @@ c0_LuaChess.c0_errflag = false
 
 c0_LuaChess.PGN_text = ""
 c0_LuaChess.c0_NAGs = ""
+
+c0_LuaChess.c0_base_FEN = ""          -- FEN last loaded by c0_set_FEN ("" = normal start)
+c0_LuaChess.c0_base_fullmove = 1      -- move number of that position
+c0_LuaChess.c0_base_black = false     -- black moved first
+c0_LuaChess.c0_halfmove = 0           -- half-moves since last capture or pawn move
+c0_LuaChess.c0_FEN_from_PGN = ""      -- c0_start_FEN value that was set by a parsed PGN
+
+
+-- FIX: helpers to save/restore the whole game state
+c0_LuaChess.c0_state_keys = { "c0_position","c0_sidemoves","c0_wKingmoved","c0_bKingmoved",
+    "c0_wLRockmoved","c0_wRRockmoved","c0_bLRockmoved","c0_bRRockmoved","c0_w00","c0_b00",
+    "c0_become","c0_become_from_engine","c0_lastmovepawn","c0_moveslist","c0_halfmove",
+    "c0_base_FEN","c0_base_fullmove","c0_base_black","c0_fischer_cst" }
+
+function c0_LuaChess.c0_save_state ()
+    local st={}
+    for _,k in ipairs(c0_LuaChess.c0_state_keys) do st[k]=c0_LuaChess[k] end
+    return st
+end
+
+function c0_LuaChess.c0_restore_state (st)
+    for _,k in ipairs(c0_LuaChess.c0_state_keys) do c0_LuaChess[k]=st[k] end
+end
+
+-- FEN the current game started from ("" = normal starting position)
+function c0_LuaChess.c0_game_FEN ()
+    if string.len(c0_LuaChess.c0_start_FEN)>0 then return c0_LuaChess.c0_start_FEN end
+    return c0_LuaChess.c0_base_FEN
+end
+
+-- Home square of a castling rook, color "w"/"b", side "L"/"R"
+function c0_LuaChess.c0_rook_home (color, side)
+    if c0_LuaChess.c0_fischer then
+        local sq = string.match(c0_LuaChess.c0_fischer_cst, "{"..color..side.."R}"..color.."R(%a%d)")
+        return sq or ""
+    end
+    return (side=="L" and "a" or "h") .. (color=="w" and "1" or "8")
+end
+
+-- Updates the half-move clock, call before the piece is moved (squares like "e2")
+function c0_LuaChess.c0_count_halfmove (from_sq, to_sq)
+    local pos=c0_LuaChess.c0_position
+    local color, figure = string.match(pos, "([wb])(%a)"..from_sq)
+    local target = string.match(pos, "([wb])%a"..to_sq)
+    if figure=="p" or (target and target~=color) then
+        c0_LuaChess.c0_halfmove=0
+    else
+        c0_LuaChess.c0_halfmove=c0_LuaChess.c0_halfmove+1
+    end
+end
+
+-- Chess960 castling legality, color "w"/"b", long = true for O-O-O
+function c0_LuaChess.c0_fischer_can_castle (color, long)
+    local C=c0_LuaChess
+    local rank = color=="w" and "1" or "8"
+    local side = long and "L" or "R"
+    if C[ "c0_"..color.."Kingmoved" ] or C[ "c0_"..color..side.."Rockmoved" ] then return false end
+    local k = string.match(C.c0_fischer_cst, "{"..color.."K}"..color.."K(%a)%d")
+    local rsq = C.c0_rook_home(color, side)
+    if k==nil or rsq=="" then return false end
+    local r = string.sub(rsq,1,1)
+    local kt = long and "c" or "g"
+    local rt = long and "d" or "f"
+    local king, rook = color.."K"..k..rank..";", color.."R"..rsq..";"
+    if not string.find(C.c0_position,king,1,true) or not string.find(C.c0_position,rook,1,true) then
+        return false
+    end
+    local cols={ k:byte(), r:byte(), kt:byte(), rt:byte() }
+    table.sort(cols)
+    for f=cols[1], cols[4] do
+        local ch=string.char(f)
+        if ch~=k and ch~=r and string.find(C.c0_position,ch..rank,1,true) then return false end
+    end
+    local save=C.c0_position
+    local ok=true
+    local nokings=string.gsub(save,king,"")
+    for f=k:byte(), kt:byte(), (kt>=k and 1 or -1) do
+        C.c0_position=nokings..color.."K"..string.char(f)..rank..";"
+        if C.c0_is_check_to_king(color) then ok=false break end
+    end
+    if ok then
+        C.c0_position=string.gsub(nokings,rook,"")..color.."K"..kt..rank..";"..color.."R"..rt..rank..";"
+        ok = not C.c0_is_check_to_king(color)
+    end
+    C.c0_position=save
+    return ok
+end
 
 
 -- Output (to console by default)
@@ -123,7 +213,6 @@ function c0_LuaChess.a_SAMPLES ( )
 	c0_LuaChess.c0_take_back()
 	c0_LuaChess.printout ( "Position after takeback" )
     c0_LuaChess.printout( c0_LuaChess.c0_position )
-    c0_LuaChess.c0_sidemoves = -c0_LuaChess.c0_sidemoves
 
 	--Other functions:
 	--Is e2-e4 a legal move in current position...
@@ -288,6 +377,13 @@ c0_LuaChess.c0_errflag = false
 c0_LuaChess.PGN_text = ""
 c0_LuaChess.c0_NAGs = ""
 
+c0_LuaChess.c0_base_FEN = ""
+c0_LuaChess.c0_base_fullmove = 1
+c0_LuaChess.c0_base_black = false
+c0_LuaChess.c0_halfmove = 0
+c0_LuaChess.c0_FEN_from_PGN = ""
+c0_LuaChess.c0_PGN_header = ""
+
 --
 end
 --
@@ -433,11 +529,13 @@ function c0_LuaChess.c0_set_start_position ( c0_mlist )
 
 if( string.len( c0_LuaChess.c0_start_FEN ) >0 ) then
 	c0_LuaChess.c0_set_FEN( c0_LuaChess.c0_start_FEN )
-	if(c0_LuaChess.c0_fischer) then
-        c0_LuaChess.c0_fischer_adjustmoved()
-    end
 else
     c0_LuaChess.c0_position = ""
+    c0_LuaChess.c0_base_FEN = ""
+    c0_LuaChess.c0_base_fullmove = 1
+    c0_LuaChess.c0_base_black = false
+    c0_LuaChess.c0_fischer = false      -- FIX: do not stay in Chess960 mode
+    c0_LuaChess.c0_fischer_cst = ""
 
     if(string.len(c0_mlist)==0) then
 					-- Can visually set up pieces like 3D...
@@ -482,8 +580,6 @@ else
 		"bRa8;bNb8;bBc8;bQd8;bKe8;bBf8;bNg8;bRh8;"
 
     end
-end
-
 
 c0_LuaChess.c0_wKingmoved = false
 c0_LuaChess.c0_bKingmoved = false
@@ -496,6 +592,8 @@ c0_LuaChess.c0_b00 = false
 
 c0_LuaChess.c0_lastmovepawn = 0
 c0_LuaChess.c0_sidemoves = 1
+c0_LuaChess.c0_halfmove = 0
+end
 
 
 c0_LuaChess.c0_become = ""
@@ -520,6 +618,8 @@ if(string.len(c0_mlist)>0) then
             c0_LuaChess.c0_become_from_engine = ""
         end
 
+		c0_LuaChess.c0_count_halfmove(c0_from_at, c0_to_at)
+
 		if(c0_LuaChess.c0_fischer) then
             c0_LuaChess.c0_fischer_cstl_move(c0_from_at..c0_to_at,false)
 		else
@@ -528,6 +628,7 @@ if(string.len(c0_mlist)>0) then
 		c0_LuaChess.c0_sidemoves = -c0_LuaChess.c0_sidemoves
         c0_z=c0_z+4
     end
+	c0_LuaChess.c0_become_from_engine = ""   -- FIX: no leftover promotion piece
 
 	if( string.len(c0_LuaChess.c0_start_FEN )>0 ) then
 
@@ -874,7 +975,8 @@ function c0_LuaChess.c0_can_be_moved (c0_from_at, c0_to_at, c0_just_move_or_eat)
 	  if( (c0_horiz2==c0_horiz+1 or c0_horiz2==c0_horiz-1) and c0_vert2==c0_vert+c0_virziens) then
 	    if(c0_LuaChess.c0_is_enemy(c0_vert2,c0_horiz2,c0_color) or
 		 (c0_LuaChess.c0_lastmovepawn==c0_horiz2 and
-			((c0_color=="w" and c0_vert2==6) or (c0_color=="b" and c0_vert2==3)) ) ) then
+			((c0_color=="w" and c0_vert2==6) or (c0_color=="b" and c0_vert2==3)) and
+		string.find(c0_LuaChess.c0_position, (c0_color=="w" and "bp" or "wp")..c0_LuaChess.c0_convE2(c0_vert,c0_horiz2), 1, true) ) ) then
         c0_can=true
         end
       end
@@ -918,10 +1020,12 @@ function c0_LuaChess.c0_can_be_moved (c0_from_at, c0_to_at, c0_just_move_or_eat)
 		  if(not c0_LuaChess.c0_wKingmoved and c0_vert==1 and c0_horiz==5 and c0_vert2==1) then
 
 			if( (c0_horiz2==7 and not c0_LuaChess.c0_wRRockmoved and
+				string.find(c0_LuaChess.c0_position,"wRh1",1,true) and
 				c0_LuaChess.c0_is_empty(1,6) and c0_LuaChess.c0_is_empty(1,7) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("15", "16", c0_color) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("15", "17", c0_color)) or
 			    (c0_horiz2==3 and not c0_LuaChess.c0_wLRockmoved and
+				string.find(c0_LuaChess.c0_position,"wRa1",1,true) and
 				c0_LuaChess.c0_is_empty(1,2) and c0_LuaChess.c0_is_empty(1,3) and c0_LuaChess.c0_is_empty(1,4) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("15", "14", c0_color) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("15", "13", c0_color)) ) then
@@ -933,10 +1037,12 @@ function c0_LuaChess.c0_can_be_moved (c0_from_at, c0_to_at, c0_just_move_or_eat)
 		   if(not c0_LuaChess.c0_bKingmoved and c0_vert==8 and c0_horiz==5 and c0_vert2==8) then
 
 			if( (c0_horiz2==7 and not c0_LuaChess.c0_bRRockmoved and
+				string.find(c0_LuaChess.c0_position,"bRh8",1,true) and
 				c0_LuaChess.c0_is_empty(8,6) and c0_LuaChess.c0_is_empty(8,7) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("85", "86", c0_color) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("85", "87", c0_color)) or
 			    (c0_horiz2==3 and not c0_LuaChess.c0_bLRockmoved and
+				string.find(c0_LuaChess.c0_position,"bRa8",1,true) and
 				c0_LuaChess.c0_is_empty(8,2) and c0_LuaChess.c0_is_empty(8,3) and c0_LuaChess.c0_is_empty(8,4) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("85", "84", c0_color) and
 				not c0_LuaChess.c0_is_attacked_king_before_move("85", "83", c0_color)) ) then
@@ -1218,6 +1324,10 @@ local c0_figure=c0_LuaChess.Substr(c0_LuaChess.c0_position,c0_p-1,1)
 
 local save_c0_position=c0_LuaChess.c0_position
 
+if(c0_draw) then
+	c0_LuaChess.c0_count_halfmove(c0_LuaChess.c0_convE2(c0_vert,c0_horiz), c0_LuaChess.c0_convE2(c0_vert2,c0_horiz2))
+end
+
 c0_LuaChess.c0_lastmovepawn = 0
 if(c0_draw) then
 	c0_LuaChess.c0_become =""
@@ -1236,43 +1346,19 @@ end
 
    c0_LuaChess.c0_position = c0_LuaChess.Substr(c0_LuaChess.c0_position,0,c0_p2-2) .. c0_LuaChess.SubstrAll(c0_LuaChess.c0_position,c0_p2+3)
 
-   if(not(c0_LuaChess.c0_wLRockmoved ) and c0_LuaChess.c0_convE2(c0_vert2,c0_horiz2)=="a1") then
-	c0_LuaChess.c0_wLRockmoved = true
-   end
-   if(not(c0_LuaChess.c0_wRRockmoved ) and c0_LuaChess.c0_convE2(c0_vert2,c0_horiz2)=="h1") then
-	c0_LuaChess.c0_wRRockmoved = true
-   end
-   if(not(c0_LuaChess.c0_bLRockmoved ) and c0_LuaChess.c0_convE2(c0_vert2,c0_horiz2)=="a8") then
-	c0_LuaChess.c0_bLRockmoved = true
-   end
-   if(not(c0_LuaChess.c0_bRRockmoved ) and c0_LuaChess.c0_convE2(c0_vert2,c0_horiz2)=="h8") then
-	c0_LuaChess.c0_bRRockmoved = true
-   end
+ end
 
- else
-
-    if(c0_figure=="R") then
-
-     if(c0_color=="w") then
-
-        if(c0_LuaChess.c0_convE2(c0_vert,c0_horiz)=="a1") then
-		c0_LuaChess.c0_wLRockmoved = true
-	end
-        if(c0_LuaChess.c0_convE2(c0_vert,c0_horiz)=="h1") then
-		c0_LuaChess.c0_wRRockmoved = true
-	end
-
-     else
-
-        if(c0_LuaChess.c0_convE2(c0_vert,c0_horiz)=="a8") then
-		c0_LuaChess.c0_bLRockmoved = true
-	end
-        if(c0_LuaChess.c0_convE2(c0_vert,c0_horiz)=="h8") then
-		c0_LuaChess.c0_bRRockmoved = true
-	end
+ -- FIX: rights depend on the squares, whether the move is a capture or not
+ local c0_sq1=c0_LuaChess.c0_convE2(c0_vert,c0_horiz)
+ local c0_sq2=c0_LuaChess.c0_convE2(c0_vert2,c0_horiz2)
+ for _,c0_c in ipairs({"w","b"}) do
+   for _,c0_sd in ipairs({"L","R"}) do
+     local c0_home=c0_LuaChess.c0_rook_home(c0_c,c0_sd)
+     if c0_sq1==c0_home or c0_sq2==c0_home then
+       c0_LuaChess["c0_"..c0_c..c0_sd.."Rockmoved"]=true
      end
-    end
-
+   end
+ end
 
    if(c0_figure=="K") then
 
@@ -1341,7 +1427,6 @@ end
     end
 
  end
-end
 
  if(c0_figure=="p")	then	-- pawn
 
@@ -1520,202 +1605,77 @@ end
 --
 function c0_LuaChess.c0_PG_gettable ( )
 --
+local CR=( string.char(13) ..  string.char(10) )
 
-local rc=""
+c0_LuaChess.c0_PGN_header = ""
+c0_LuaChess.c0_PG_sh = ""
+c0_LuaChess.c0_errflag = false
 
-local Event_Name=""
-local Event_Site=""
-local Event_Date=""
-local Roundv=""
-local White=""
-local Black=""
-local Result=""
-local ECO=""
-local WhiteElo=""
-local BlackElo=""
-local Game_Date=""
-local Source_Date=""
+-- FIX: forget the FEN/Chess960 settings of the previously parsed game
+if c0_LuaChess.c0_FEN_from_PGN~="" and c0_LuaChess.c0_start_FEN==c0_LuaChess.c0_FEN_from_PGN then
+    c0_LuaChess.c0_start_FEN = ""
+    c0_LuaChess.c0_fischer = false
+    c0_LuaChess.c0_set_start_position("")
+end
+c0_LuaChess.c0_FEN_from_PGN = ""
+c0_LuaChess.c0_base_FEN = ""
+c0_LuaChess.c0_base_fullmove = 1
+c0_LuaChess.c0_base_black = false
 
-local AddInfo=""
+local str = c0_LuaChess.PGN_text
+str = string.gsub(str, "^\239\187\191", "")       -- UTF-8 BOM
 
-local htms=""
+local fen = nil
+local variant960 = false
 
-local CR=( string.char(13) ..  string.char(10) );
-
-c0_LuaChess.c0_PGN_header = "";
-
-c0_LuaChess.c0_PG_sh = "";
-
-c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text,"  ", " " )
-
-local str2=c0_LuaChess.PGN_text
-
-while(true) do
-
-
- local at2=c0_LuaChess.IndexOfslow(str2,"[")
-
-
- if(at2<0) then
-	break
- end
-
- local at2_1=c0_LuaChess.IndexOfslow(str2,"(")
- local at2_2=c0_LuaChess.IndexOfslow(str2,"{")
- if((at2_1>=0 and at2_1<at2) or (at2_2>=0 and at2_2<at2)) then
-	break
- end
-
- local buf2= c0_LuaChess.SubstrAll(str2,at2+1)
- buf2= c0_LuaChess.Substr(buf2,0, c0_LuaChess.IndexOfslow(buf2,"]") )
- str2= c0_LuaChess.SubstrAll(str2,at2+string.len(buf2)+2)
-
-
- c0_LuaChess.c0_PGN_header = c0_LuaChess.c0_PGN_header .. buf2 .. CR
-
- buf2= c0_LuaChess.c0_ReplUrl(buf2)
-
- buf2= string.gsub( buf2,"'","" )
- buf2= string.gsub( buf2,string.char (34),"" )
- --buf2= string.gsub( buf2,"�","-" )
-
- local buf3=string.upper(buf2)
-
-
-
- local at9 = c0_LuaChess.IndexOf(buf3,"SETUP ")
- if(at9>=0 and at9<3) then
-    c0_LuaChess.c0_fischer = (c0_LuaChess.Substr(buf2,at9+6,1)=="1")
- end
-
- local at3 = c0_LuaChess.IndexOf(buf3,"FEN ")
- if(at3>=0 and at3<3) then
-
-    if( string.len(c0_LuaChess.c0_start_FEN)==0 ) then
-      c0_LuaChess.c0_start_FEN = c0_LuaChess.SubstrAll(buf2,at3+4)
-      c0_LuaChess.c0_set_start_position("")
-    end
-
- else
-
-    at3 = c0_LuaChess.IndexOf(buf3,"EVENT ")
-    if(at3>=0) then
-        Event_Name=c0_LuaChess.SubstrAll(buf2,at3+6)
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"SITE ")
-        if(at3>=0) then
-            Event_Site=c0_LuaChess.SubstrAll(buf2,at3+5)
+-- read tag pairs: [Name "value"], the value may contain ] ( { or \"
+local at = 1
+while true do
+    local s1, e1, name = string.find(str, "^%s*%[%s*([%w_]+)%s*", at)
+    if not s1 then break end
+    local i = e1 + 1
+    if string.sub(str,i,i)=='"' then
+        i = i + 1
+        while i<=#str and string.sub(str,i,i)~='"' do
+            if string.sub(str,i,i)=="\\" then i = i + 1 end
+            i = i + 1
         end
     end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"DATE ")
-        if(at3>=0 and at3<3) then
-            Game_Date=c0_LuaChess.SubstrAll(buf2,at3+5)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"ROUND ")
-        if(at3>=0) then
-            Roundv=c0_LuaChess.SubstrAll(buf2,at3+6)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"WHITE ")
-        if(at3>=0) then
-            White=c0_LuaChess.SubstrAll(buf2,at3+6)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"BLACK ")
-        if(at3>=0) then
-            Black=c0_LuaChess.SubstrAll(buf2,at3+6)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"ECO ")
-        if(at3>=0) then
-            ECO=c0_LuaChess.SubstrAll(buf2,at3+4)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"WHITEELO ")
-        if(at3>=0) then
-            WhiteElo=c0_LuaChess.SubstrAll(buf2,at3+9)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"BLACKELO ")
-        if(at3>=0) then
-            BlackElo=c0_LuaChess.SubstrAll(buf2,at3+9)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"EVENTDATE ")
-        if(at3>=0) then
-            Event_Date=c0_LuaChess.SubstrAll(buf2,at3+10)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"SOURCEDATE ")
-        if(at3>=0) then
-            Source_Date=c0_LuaChess.SubstrAll(buf2,at3+11)
-        end
-    end
-    if(at3<0) then
-        at3 = c0_LuaChess.IndexOf(buf3,"RESULT ")
-        if(at3>=0) then
-            Result=c0_LuaChess.SubstrAll(buf2,at3+7)
-        end
-    end
-    if(at3<0) then
-        if(string.len(AddInfo)>0) then
-            AddInfo=AddInfo .. "<BR>"
-        end
-        AddInfo=AddInfo .. buf2
-    end
+    local close = string.find(str, "]", i, true)
+    if not close then break end
 
+    local tag = string.sub(str, string.find(str, "[", s1, true)+1, close-1)
+    c0_LuaChess.c0_PGN_header = c0_LuaChess.c0_PGN_header .. tag .. CR
 
- end
-
+    local value = string.sub(str, e1+1, close-1)
+    value = string.gsub(value, "^[\"']", "")
+    value = string.gsub(value, "[\"']%s*$", "")
+    local uname = string.upper(name)
+    if uname=="FEN" then fen = value end
+    if uname=="VARIANT" then
+        local v = string.lower(value)
+        variant960 = (string.find(v,"960") or string.find(v,"fisch")) and true or false
+    end
+    at = close + 1
 end
 
- str2= c0_LuaChess.c0_ReplUrl(str2)
+if fen then
+    c0_LuaChess.c0_start_FEN = fen
+    c0_LuaChess.c0_FEN_from_PGN = fen
+    c0_LuaChess.c0_fischer = variant960
+    c0_LuaChess.c0_set_start_position("")
 
+    -- Chess960 castling set-up without a Variant tag
+    local cst = c0_LuaChess.c0_fischer_cst
+    for color, side, sq in string.gmatch(cst, "{([wb])([LR])R}[wb]R(%a)%d") do
+        local k = string.match(cst, "{"..color.."K}"..color.."K(%a)")
+        if k~="e" or sq~=(side=="L" and "a" or "h") then c0_LuaChess.c0_fischer = true end
+    end
+elseif variant960 and string.len(c0_LuaChess.c0_start_FEN)>0 then
+    c0_LuaChess.c0_fischer = true
+end
 
- c0_LuaChess.c0_errflag = c0_LuaChess.c0_PG_parseString(str2)
-
- if(c0_LuaChess.c0_fischer and string.len(c0_LuaChess.c0_fischer_cst )>0) then
-    c0_LuaChess.c0_fischer_adjustmoved()
- end
-
- at3 = c0_LuaChess.IndexOfslow(str2,"*")
- if(at3>=0) then
-	Result="not finished"
- end
- at3 = c0_LuaChess.IndexOfslow(str2,"1/2")
- if(at3>=0) then
-	Result="1/2-1/2"
- end
- at3 = c0_LuaChess.IndexOfslow(str2,"1-0")
- if(at3>=0) then
-	Result="1:0"
- end
- at3 = c0_LuaChess.IndexOfslow(str2,"1:0")
- if(at3>=0) then
-	Result="1:0"
- end
- at3 = c0_LuaChess.IndexOfslow(str2,"0-1")
- if(at3>=0) then
-	Result="0:1"
- end
- at3 = c0_LuaChess.IndexOfslow(str2,"0:1")
- if(at3>=0) then
-	Result="0:1"
- end
-
-return
-
+c0_LuaChess.c0_errflag = c0_LuaChess.c0_PG_parseString( string.sub(str, at) )
 --
 end
 --
@@ -1729,397 +1689,99 @@ end
 --
 function c0_LuaChess.c0_PG_parseString (str)
 --
-
 local f_error=false
-local gaj=1
-local move=""
-local color7="w"
-local resultl="[1:0][1-0][1 : 0][1 - 0][0:1][0-1][0 : 1][0 - 1][1/2][1 / 2] [0.5:0.5][1/2:1/2][1/2-1/2][1/2 - 1/2][1/2 : 1/2][*]"
-
-local commentv=""
-
 c0_LuaChess.c0_PG_1 = ""
+c0_LuaChess.c0_PG_sh = ""
 
-if(string.len(c0_LuaChess.c0_NAGs)==0) then
-    c0_LuaChess.c0_NAGs_define()
-end
+local saved = c0_LuaChess.c0_save_state()
 
-local c0_1save_position=c0_LuaChess.c0_position
-local c0_1save_sidemoves=c0_LuaChess.c0_sidemoves
-local c0_1save_wKingmoved=c0_LuaChess.c0_wKingmoved
-local c0_1save_bKingmoved=c0_LuaChess.c0_bKingmoved
-local c0_1save_wLRockmoved=c0_LuaChess.c0_wLRockmoved
-local c0_1save_wRRockmoved=c0_LuaChess.c0_wRRockmoved
-local c0_1save_bLRockmoved=c0_LuaChess.c0_bLRockmoved
-local c0_1save_bRRockmoved=c0_LuaChess.c0_bRRockmoved
-local c0_1save_w00=c0_LuaChess.c0_w00
-local c0_1save_b00=c0_LuaChess.c0_b00
-local c0_1save_become=c0_LuaChess.c0_become
-local c0_1save_become_from_engine=c0_LuaChess.c0_become_from_engine
-local c0_1save_lastmovepawn= c0_LuaChess.c0_lastmovepawn
-local c0_1save_moveslist= c0_LuaChess.c0_moveslist
-
+-- start position of this game
 if( string.len(c0_LuaChess.c0_start_FEN)>0 ) then
-    str= ( "{[FEN " .. c0_LuaChess.c0_start_FEN .. "]} " ) .. str
-    if(c0_LuaChess.IndexOf(c0_LuaChess.c0_start_FEN," b ")>0) then
-        color7="b"
-    end
+    c0_LuaChess.c0_set_FEN( c0_LuaChess.c0_start_FEN )
 else
-
-    c0_LuaChess.c0_position = "wpa2,wpb2,wpc2,wpd2,wpe2,wpf2,wpg2,wph2," ..
-    "wRa1,wNb1,wBc1,wQd1,wKe1,wBf1,wNg1,wRh1," ..
-    "bpa7,bpb7,bpc7,bpd7,bpe7,bpf7,bpg7,bph7," ..
-    "bRa8,bNb8,bBc8,bQd8,bKe8,bBf8,bNg8,bRh8,"
-
-    c0_LuaChess.c0_moveslist = ""
-
-    c0_LuaChess.c0_wKingmoved = false
-    c0_LuaChess.c0_bKingmoved = false
-    c0_LuaChess.c0_wLRockmoved = false
-    c0_LuaChess.c0_wRRockmoved = false
-    c0_LuaChess.c0_bLRockmoved = false
-    c0_LuaChess.c0_bRRockmoved = false
-    c0_LuaChess.c0_w00 = false
-    c0_LuaChess.c0_b00 = false
-
-    c0_LuaChess.c0_lastmovepawn = 0
-    c0_LuaChess.c0_sidemoves = 1
+    c0_LuaChess.c0_set_start_position("")
 end
 
-c0_LuaChess.c0_become =""
-c0_LuaChess.c0_become_from_engine =""
-local c_v="0123456789"
-local k=0
-local reminder=""
-
-local st_gaj=1
-local st_atq=c0_LuaChess.IndexOfslow(str,".")-1
-
-if(st_atq>=0) then
-
-  local st_s=""
-  while(st_atq>=0) do
-
-	 local st_c=c0_LuaChess.Substr(str,st_atq,1)
-	 if( c0_LuaChess.IndexOfslow(c_v,st_c) < 0 ) then
-		break
-	 end
-
-	 st_s=st_c .. st_s
-     st_atq=st_atq-1
-  end
-
- if(string.len(st_s)>0) then
-    st_gaj=tonumber(st_s)
-    if(st_gaj==nil) then
-        st_gaj=0
+-- FIX: remove comments, variations and NAGs; any whitespace separates moves
+local out = {}
+local depth = 0
+local i, n = 1, #str
+local linestart = true
+while i<=n do
+    local c = string.sub(str,i,i)
+    if c=="{" then
+        local e = string.find(str, "}", i+1, true)
+        i = e or n
+        out[#out+1] = " "
+    elseif c==";" or (c=="%" and linestart) then
+        local e = string.find(str, "\n", i+1, true)
+        i = e or n
+        out[#out+1] = " "
+    elseif c=="(" then
+        depth = depth + 1
+        out[#out+1] = " "
+    elseif c==")" then
+        if depth>0 then depth = depth - 1 end
+        out[#out+1] = " "
+    elseif c=="[" and depth==0 then
+        break                                   -- next game begins
+    elseif depth==0 then
+        out[#out+1] = c
     end
- end
-
+    linestart = (string.sub(str,i,i)=="\n")
+    i = i + 1
 end
 
-local i=string.len(str)
+local text = table.concat(out)
+text = string.gsub(text, "%$%d+", " ")          -- NAGs
+text = string.gsub(text, "e%.p%.", " ")         -- en passant remark
 
-while( i>0 ) do
-    if( c0_LuaChess.SubstrAll(str,i-1)~=" " ) then
-        break
-    end
-    i=i-1
-end
-str=c0_LuaChess.Substr(str,0,i)
+local results = { ["1-0"]=true, ["0-1"]=true, ["1/2-1/2"]=true, ["1/2"]=true, ["*"]=true,
+                  ["1:0"]=true, ["0:1"]=true, ["0.5:0.5"]=true, ["0.5-0.5"]=true }
 
-local atwas=-1
-local atcnt=0
-local Nag=""
-local Nag_txt=""
-local Nag_at2=0
+for token in string.gmatch(text, "%S+") do
+    if results[token] then break end
+    local move = string.gsub(token, "^%d+%.+", "")   -- move number "12." or "12..."
+    move = string.gsub(move, "^%.+", "")
+    if results[move] then break end
 
-i=0
-while(i<string.len(str)) do
+    -- skip bare numbers and stand-alone annotation signs like ! ?? +- = +/-
+    if move~="" and not string.find(move, "^%d+$") and string.find(move, "[%a%d]") then
+        local color7 = (c0_LuaChess.c0_sidemoves>0) and "w" or "b"
+        local move2 = c0_LuaChess.c0_from_Crafty_standard(move, color7)
 
- if( atwas<i ) then
-    atwas=i
-    atcnt=0
- else
-    if( atwas<=i ) then
-      atcnt=atcnt+1
-    end
- end
-
- if( atcnt>50 ) then
-    if(c0_LuaChess.c0_PG_viewer) then
-        c0_LuaChess.printout("Sorry, can't parse this PGN! Errors inside.")
-        f_error=true
-        break
-    end
- end
-
- local c=c0_LuaChess.Substr(str,i,1)
-
- while( c==" " and (i+1)<string.len(str) and c0_LuaChess.Substr(str,i+1,1)==" " ) do
-    i=i+1
-    c=c0_LuaChess.Substr(str,i,1)
- end
-
- if( c==" " and (i+1)<string.len(str) and c0_LuaChess.IndexOfslow( "{([$", c0_LuaChess.Substr(str,i+1,1) )>=0) then
-    i=i+1
-    c=c0_LuaChess.Substr(str,i,1)
- end
-
- commentv=""
-
- if(c=="$") then
-
-	 Nag= c0_LuaChess.Substr(str,i,3)
-     k=0
-	 while(k<string.len(Nag)) do
-
-		c=c0_LuaChess.Substr(Nag,k,1)
-		if( c0_LuaChess.IndexOfslow(c_v,c) < 0 ) then
-            Nag=c0_LuaChess.Substr(Nag,0,k)
-            break
-        end
-        k=k+1
-	 end
-
-	 if(string.len(Nag)>0) then
-
-		Nag_txt=""
-		Nag_at2 = c0_LuaChess.IndexOfslow(c0_LuaChess.c0_NAGs,"[" .. Nag .. "]")
-		if(Nag_at2>=0) then
-
-			Nag_txt = c0_LuaChess.SubstrAll(c0_LuaChess.c0_NAGs, Nag_at2+string.len(Nag)+3)
-			Nag_txt = c0_LuaChess.Substr(Nag_txt, 0, c0_LuaChess.IndexOfslow(Nag_txt,"[")-1)
-
-		else
-            Nag_txt = "Nag:" .. Nag
-        end
-		str=c0_LuaChess.Substr(str,0,i) ..  "{".. "[" .. Nag_txt .. "]" .."}" ..
-                c0_LuaChess.SubstrAll(str,i+string.len(Nag)+1)
-	  end
-	  c=c0_LuaChess.Substr(str,i,1)
- end
-
- if(c=="{" or c=="(") then
-
-   local cc=1
-   local c1=")"
-   if(c=="{") then
-	c1="}"
-   end
-
-   commentv=c
-   i=i+1
-   while(i<string.len(str) and cc>0) do
-
-	local c2=c0_LuaChess.Substr(str,i,1)
-	commentv = commentv .. c2
-	if(c2==c) then
-		cc=cc+1
-	end
-	if(c2==c1) then
-		cc=cc-1
-	end
-	if(i+1==string.len(str) and cc>0) then
-        commentv = commentv .. c1
-    end
-    i=i+1
-   end
-
-  if(string.len(commentv)>0) then
-
-	while(true) do
-
-	   local Nag_at=c0_LuaChess.IndexOfslow(commentv,"$")
-	   if( Nag_at<0) then
-		break
-	   end
-	   Nag= c0_LuaChess.Substr(commentv,Nag_at+1,3)
-       k=0
-	   while(k<string.len(Nag)) do
-
-		c=c0_LuaChess.Substr(Nag,k,1)
-		if( c0_LuaChess.IndexOfslow(c_v,c) < 0 ) then
-            Nag=c0_LuaChess.Substr(Nag,0,k)
-            break
-        end
-		k=k+1
-       end
-
-	  if(string.len(Nag)>0) then
-
-		Nag_txt=""
-		Nag_at2 = c0_LuaChess.IndexOfslow(c0_LuaChess.c0_NAGs,"["..Nag.."]")
-		if(Nag_at2>=0) then
-
-			Nag_txt = c0_LuaChess.SubstrAll(c0_LuaChess.c0_NAGs, Nag_at2+string.len(Nag)+3)
-			Nag_txt = c0_LuaChess.Substr(Nag_txt, 0, c0_LuaChess.IndexOfslow(Nag_txt,"[")-1)
-
-		else
-            Nag_txt = "Nag:" .. Nag
-        end
-
-		commentv=c0_LuaChess.Substr(commentv,0,Nag_at) .. "[" .. Nag_txt .. "]" ..
-                c0_LuaChess.SubstrAll(commentv,Nag_at +string.len(Nag)+1)
-
-	 else
-        break
-	 end
-    end
-   end
-
-  if( color7=="b" ) then
-    local j=i
-	while(j<i+15) do
-
-		local pj1=c0_LuaChess.Substr(str,j,1)
-		if( c0_LuaChess.IndexOfslow("{([$",pj1)>=0 ) then
-			break
-		end
-		if( c0_LuaChess.Substr(str,j,3)=="..." ) then
-			i=j+3
-			if( c0_LuaChess.Substr(str,i,1)~=" " ) then
-				str=c0_LuaChess.Substr(str,0,i).." "..c0_LuaChess.SubstrAll(str,i);
-			end
-			break
-		end
-        j=j+1
-	end
-
-  end
-  i=i-1
-
- else
-  if( c=="."  or (c==" " and color7=="b"  ) ) then
-
-     move=""
-     while(i<string.len(str) and (c0_LuaChess.Substr(str,i,1)==" " or c0_LuaChess.Substr(str,i,1)==".")) do
-        i=i+1
-     end
-     c=c0_LuaChess.Substr(str,i,1)
-     while(i<string.len(str)) do
-
-        c=c0_LuaChess.Substr(str,i,1)
-        if( c==" "  ) then
-		break
-	end
-        move=move..c
-        i=i+1
-	 end
-
-     if(string.len(move)>0 and c0_LuaChess.IndexOfslow(move,"Z0")<0) then
-
-	 if(c0_LuaChess.IndexOfslow(resultl,move)>=0 ) then
-
-		break
-
-	 else
-
-	local move2=c0_LuaChess.c0_from_Crafty_standard(move,color7)
-
-	if(string.len(move2)==0) then
-        if(c0_LuaChess.c0_PG_viewer) then
-            c0_LuaChess.printout ( "Can't parse this PGN! move:" .. c0_LuaChess.ToString(gaj) .. "." .. color7 .. " " .. move)
-            c0_LuaChess.printout ( c0_LuaChess.c0_position )
-
+        if(string.len(move2)==0) then
             f_error=true
+            if(c0_LuaChess.c0_PG_viewer) then
+                local gaj = c0_LuaChess.c0_base_fullmove
+                local _, cnt = string.gsub(c0_LuaChess.c0_PG_1, "[a-h0][1-8%*0][a-h0%*][1-8%*]", "")
+                gaj = gaj + math.floor((cnt + (c0_LuaChess.c0_base_black and 1 or 0))/2)
+                c0_LuaChess.printout ( "Can't parse this PGN! move:" .. c0_LuaChess.ToString(gaj) .. "." .. color7 .. " " .. token)
+                c0_LuaChess.printout ( c0_LuaChess.c0_position )
+            end
             break
         end
-    end
 
-	local from_horiz4=c0_LuaChess.byteAt(c0_LuaChess.Substr(move2,0,1),0) - 96
-	local from_vert4=tonumber(c0_LuaChess.Substr(move2,1,1))
-	local to_horiz4=c0_LuaChess.byteAt(c0_LuaChess.Substr(move2,2,1),0) - 96
-	local to_vert4=tonumber(c0_LuaChess.Substr(move2,3,1))
-
-	local from_move = c0_LuaChess.ToString(from_vert4) .. c0_LuaChess.ToString(from_horiz4)
-	local to_move = c0_LuaChess.ToString(to_vert4) .. c0_LuaChess.ToString(to_horiz4)
-
-	if(string.len(move2)>4 and c0_LuaChess.Substr(move2,4,1)=="[") then
-        	c0_LuaChess.c0_become_from_engine = c0_LuaChess.Substr(move2,5,1)
-	else
-        c0_LuaChess.c0_become_from_engine = "Q"
-    end
-
-	if(c0_LuaChess.c0_PGN_short) then
-		c0_LuaChess.c0_PG_sh = c0_LuaChess.c0_PG_sh .. c0_LuaChess.c0_shortCode(1,move2);
-	end
-
-	if(c0_LuaChess.c0_fischer) then
-        c0_LuaChess.c0_fischer_cstl_move(move2,false)
-
-	else
-        c0_LuaChess.c0_moveto(from_move, to_move, false)
-    end
-	c0_LuaChess.c0_sidemoves = -c0_LuaChess.c0_sidemoves
-
-	c0_LuaChess.c0_PG_1 = c0_LuaChess.c0_PG_1 .. move2
-
-	c0_LuaChess.c0_become_from_engine =""
-	c0_LuaChess.c0_become =""
-
-	if( color7=="w" ) then
-		color7="b"
-        i=i-1
-	else
-		color7="w"
-		gaj=gaj+1
-	end
-
-	 if( color7=="w" and string.len(str)-i<10) then
-
-		reminder = c0_LuaChess.SubstrAll(str,i+1)
-		while(string.len(reminder)>0 and c0_LuaChess.Substr(reminder,0,1)==" ") do
-            reminder=c0_LuaChess.SubstrAll(reminder,1)
+        if(c0_LuaChess.c0_PGN_short) then
+            c0_LuaChess.c0_PG_sh = c0_LuaChess.c0_PG_sh .. c0_LuaChess.c0_shortCode(1,move2)
         end
-		if(string.len(reminder)>0 and c0_LuaChess.IndexOfslow(resultl,reminder)>=0 ) then
-			break
-		end
 
-	 end
+        c0_LuaChess.c0_become_from_engine = string.match(move2, "%[([NBRQ])%]") or "Q"
 
-	 end
-	end
-
- else
-
-     if(string.len(str)-i<10) then
-
-        reminder = c0_LuaChess.SubstrAll(str,i)
-        while(string.len(reminder)>0 and c0_LuaChess.Substr(reminder,0,1)==" ") do
-            reminder=c0_LuaChess.SubstrAll(reminder,1)
+        if(c0_LuaChess.c0_fischer) then
+            c0_LuaChess.c0_fischer_cstl_move(move2,false)
+        else
+            c0_LuaChess.c0_moveto(c0_LuaChess.c0_convH888(string.sub(move2,1,2)),
+                c0_LuaChess.c0_convH888(string.sub(move2,3,4)), false)
         end
-        if(string.len(reminder)>0 and c0_LuaChess.IndexOfslow(resultl,reminder)>=0 ) then
-		break
-	end
-
-      end
- end
- end
-
- i=i+1
-
+        c0_LuaChess.c0_sidemoves = -c0_LuaChess.c0_sidemoves
+        c0_LuaChess.c0_PG_1 = c0_LuaChess.c0_PG_1 .. move2
+    end
 end
 
-
-
-c0_LuaChess.c0_position = c0_1save_position
-c0_LuaChess.c0_sidemoves = c0_1save_sidemoves
-c0_LuaChess.c0_wKingmoved = c0_1save_wKingmoved
-c0_LuaChess.c0_bKingmoved = c0_1save_bKingmoved
-c0_LuaChess.c0_wLRockmoved = c0_1save_wLRockmoved
-c0_LuaChess.c0_wRRockmoved = c0_1save_wRRockmoved
-c0_LuaChess.c0_bLRockmoved = c0_1save_bLRockmoved
-c0_LuaChess.c0_bRRockmoved = c0_1save_bRRockmoved
-c0_LuaChess.c0_w00 = c0_1save_w00
-c0_LuaChess.c0_b00 = c0_1save_b00
-c0_LuaChess.c0_become = c0_1save_become
-c0_LuaChess.c0_become_from_engine = c0_1save_become_from_engine
-c0_LuaChess.c0_lastmovepawn = c0_1save_lastmovepawn
-c0_LuaChess.c0_moveslist = c0_1save_moveslist
+c0_LuaChess.c0_restore_state(saved)
 
 return f_error
-
 --
 end
 --
@@ -2137,175 +1799,97 @@ if( string.len(c0_moves_str)==0 ) then
 end
 
 c0_LuaChess.c0_errflag = false
-local c0_1save_position=c0_LuaChess.c0_position
-local c0_1save_sidemoves=c0_LuaChess.c0_sidemoves
-local c0_1save_wKingmoved=c0_LuaChess.c0_wKingmoved
-local c0_1save_bKingmoved=c0_LuaChess.c0_bKingmoved
-local c0_1save_wLRockmoved=c0_LuaChess.c0_wLRockmoved
-local c0_1save_wRRockmoved=c0_LuaChess.c0_wRRockmoved
-local c0_1save_bLRockmoved=c0_LuaChess.c0_bLRockmoved
-local c0_1save_bRRockmoved=c0_LuaChess.c0_bRRockmoved
-local c0_1save_w00=c0_LuaChess.c0_w00
-local c0_1save_b00=c0_LuaChess.c0_b00
-local c0_1save_become=c0_LuaChess.c0_become
-local c0_1save_become_from_engine=c0_LuaChess.c0_become_from_engine
-local c0_1save_lastmovepawn= c0_LuaChess.c0_lastmovepawn
-local c0_1save_moveslist= c0_LuaChess.c0_moveslist
+local saved = c0_LuaChess.c0_save_state()
+local startFEN = c0_LuaChess.c0_game_FEN()
 
-if( string.len(c0_LuaChess.c0_start_FEN)>0 ) then
-    c0_LuaChess.c0_set_FEN( c0_LuaChess.c0_start_FEN )
-    c0_LuaChess.c0_fischer_adjustmoved()
+if( string.len(startFEN)>0 ) then
+    c0_LuaChess.c0_set_FEN( startFEN )
 else
-
-    c0_LuaChess.c0_position = "wpa2,wpb2,wpc2,wpd2,wpe2,wpf2,wpg2,wph2," ..
-    "wRa1,wNb1,wBc1,wQd1,wKe1,wBf1,wNg1,wRh1," ..
-    "bpa7,bpb7,bpc7,bpd7,bpe7,bpf7,bpg7,bph7," ..
-    "bRa8,bNb8,bBc8,bQd8,bKe8,bBf8,bNg8,bRh8,"
-
-    c0_LuaChess.c0_moveslist = ""
-
-    c0_LuaChess.c0_wKingmoved = false
-    c0_LuaChess.c0_bKingmoved = false
-    c0_LuaChess.c0_wLRockmoved = false
-    c0_LuaChess.c0_wRRockmoved = false
-    c0_LuaChess.c0_bLRockmoved = false
-    c0_LuaChess.c0_bRRockmoved = false
-    c0_LuaChess.c0_w00 = false
-    c0_LuaChess.c0_b00 = false
-
-    c0_LuaChess.c0_lastmovepawn = 0
-    c0_LuaChess.c0_sidemoves = 1
+    c0_LuaChess.c0_set_start_position("")
 end
 
 c0_LuaChess.c0_become = ""
 c0_LuaChess.c0_become_from_engine = ""
 
 local c0_PGN_ret=""
-
-local Result=""
-
+local Result="*"                               -- FIX: PGN needs a result, * = unknown
 local CR=( string.char(13) ..  string.char(10) )
-local c0_i7=0
-
-local c0_qh = c0_LuaChess.c0_PGN_header
+local c0_qh = c0_LuaChess.c0_PGN_header or ""
 
 while(string.len ( c0_qh )>0 ) do
 
     local c0_at_q5=c0_LuaChess.IndexOfslow( c0_qh, CR )
     local c0_hl=c0_LuaChess.Substr ( c0_qh, 0, c0_at_q5 )
-	local c0_q9=string.upper (c0_hl)
+    local c0_q9=string.upper (c0_hl)
     c0_qh = c0_LuaChess.SubstrAll ( c0_qh, c0_at_q5+2 )
-	local c0_at_q8=c0_LuaChess.IndexOf( c0_q9, "FEN " )
-	if(c0_at_q8<0 and c0_LuaChess.c0_fischer ) then
-        c0_at_q8=c0_LuaChess.IndexOf( c0_q9, "SETUP " )
-    end
 
-	if( c0_at_q8<0 or c0_at_q8>3 ) then
-
+    if not (string.find(c0_q9,"^%s*FEN%s") or string.find(c0_q9,"^%s*SETUP%s")) then
         c0_PGN_ret = c0_PGN_ret .. ( "[" .. c0_hl .. "]" .. CR )
-        local c0_at_q9=c0_LuaChess.IndexOf( c0_q9, "RESULT " )
-        if( c0_at_q9>=0 ) then
-
-            Result=c0_LuaChess.SubstrAll( c0_hl, c0_at_q9 + 7 )
-            Result=string.gsub( Result, "'", "" )
- 		end
-	end
- c0_i7=c0_i7+1
+        local value = string.match(c0_hl, "^%s*[Rr]esult%s+[\"']?([^\"']*)")
+        if value and value~="" then Result=value end
+    end
 end
 
-if( string.len(c0_LuaChess.c0_start_FEN )>0 ) then
-
-	if(c0_LuaChess.c0_fischer) then
-        c0_PGN_ret = c0_PGN_ret.."[SetUp " .. ('"') .. "1" .. ('"') .. "]" .. CR
-    end
-	c0_PGN_ret = c0_PGN_ret.. "[FEN "  .. ('"') .. c0_LuaChess.c0_start_FEN .. ('"') .. "]" .. CR
+if( string.len(startFEN)>0 ) then
+    c0_PGN_ret = c0_PGN_ret .. '[SetUp "1"]' .. CR
+    c0_PGN_ret = c0_PGN_ret .. '[FEN "' .. startFEN .. '"]' .. CR
 end
 
 if( string.len(c0_PGN_ret)>0 ) then
     c0_PGN_ret = c0_PGN_ret.. CR
 end
 
-local c07_gaj=0
-local c07_col="b"
-c0_i7=0
-if( c0_LuaChess.c0_sidemoves<0 ) then 
-    c07_col="w"
-    c07_gaj=c07_gaj+1
-end
+local c07_gaj=c0_LuaChess.c0_base_fullmove     -- FIX: move number taken from FEN
+local c07_col=(c0_LuaChess.c0_sidemoves<0) and "b" or "w"
+local c0_i7=0
+local first=true
+local c0_move8=""
 
 while(c0_i7< string.len(c0_moves_str)) do
 
-if(c07_col=="w") then
-    c07_col="b"
-else
-    c07_col="w"
-    c07_gaj=c07_gaj+1
-end
+    c0_move8=c0_LuaChess.Substr( c0_moves_str, c0_i7, 4 )
+    c0_i7=c0_i7+4
+    if( c0_i7< string.len(c0_moves_str) and c0_LuaChess.Substr( c0_moves_str, c0_i7, 1 )=="[" ) then
+        c0_move8=c0_move8 .. c0_LuaChess.Substr( c0_moves_str, c0_i7, 3 )
+        c0_i7=c0_i7+3
+    end
 
- local c0_move8=c0_LuaChess.Substr( c0_moves_str, c0_i7, 4 )
- c0_i7=c0_i7+4
- if( c0_i7< string.len(c0_moves_str) and c0_LuaChess.Substr( c0_moves_str, c0_i7, 1 )=="[" ) then
-
-	c0_move8=c0_move8 .. c0_LuaChess.Substr( c0_moves_str, c0_i7, 3 )
-	c0_i7=c0_i7+3
- end
-
- local c0_move9=c0_LuaChess.c0_to_Crafty_standard( c0_move8, c07_col )
- if( string.len(c0_move9)>0 ) then
+    local c0_move9=c0_LuaChess.c0_to_Crafty_standard( c0_move8, c07_col )
+    if( string.len(c0_move9)==0 ) then
+        c0_LuaChess.c0_errflag = true
+        break
+    end
 
     if( c07_col=="w" ) then
         c0_PGN_ret = c0_PGN_ret .. c0_LuaChess.ToString(c07_gaj) .. ". "
-    end
-    if( c07_col=="b" and c0_i7<8) then
-	c0_PGN_ret = c0_PGN_ret .. c0_LuaChess.ToString(c07_gaj) .. "... "
+    elseif first then
+        c0_PGN_ret = c0_PGN_ret .. c0_LuaChess.ToString(c07_gaj) .. "... "
     end
     c0_PGN_ret = c0_PGN_ret .. c0_move9 .. " "
- else
-    c0_LuaChess.c0_errflag = true
-    break
- end
+    first=false
 
+    if c07_col=="w" then
+        c07_col="b"
+    else
+        c07_col="w"
+        c07_gaj=c07_gaj+1
+    end
 end
-
 
 if(not c0_LuaChess.c0_errflag ) then
-    c0_PGN_ret = c0_PGN_ret .. " "  .. Result
+    c0_PGN_ret = c0_PGN_ret .. Result
 end
 
-c0_LuaChess.c0_position = c0_1save_position
-c0_LuaChess.c0_sidemoves = c0_1save_sidemoves
-c0_LuaChess.c0_wKingmoved = c0_1save_wKingmoved
-c0_LuaChess.c0_bKingmoved = c0_1save_bKingmoved
-c0_LuaChess.c0_wLRockmoved = c0_1save_wLRockmoved
-c0_LuaChess.c0_wRRockmoved = c0_1save_wRRockmoved
-c0_LuaChess.c0_bLRockmoved = c0_1save_bLRockmoved
-c0_LuaChess.c0_bRRockmoved = c0_1save_bRRockmoved
-c0_LuaChess.c0_w00 = c0_1save_w00
-c0_LuaChess.c0_b00 = c0_1save_b00
-c0_LuaChess.c0_become = c0_1save_become
-c0_LuaChess.c0_become_from_engine = c0_1save_become_from_engine
-c0_LuaChess.c0_lastmovepawn = c0_1save_lastmovepawn
-c0_LuaChess.c0_moveslist = c0_1save_moveslist
+c0_LuaChess.c0_restore_state(saved)
 
 if(c0_LuaChess.c0_errflag ) then
-	if c0_move8==nil then
-		c0_move8="";
-	end
-    c0_LuaChess.printout ( "Can't parse " .. c0_LuaChess.ToString(c07_gaj) .. c07_col  .. ":" .. c0_move8);
-end
-
-if( string.len(c0_LuaChess.c0_start_FEN)>0 ) then
-
-	c0_LuaChess.c0_set_board_situation( c0_LuaChess.c0_position, c0_LuaChess.c0_wKingmoved, c0_LuaChess.c0_wLRockmoved,
-        c0_LuaChess.c0_wRRockmoved, c0_LuaChess.c0_w00, c0_LuaChess.c0_bKingmoved, c0_LuaChess.c0_bLRockmoved, c0_LuaChess.c0_bRRockmoved,
-        c0_LuaChess.c0_b00, c0_LuaChess.c0_lastmovepawn, c0_LuaChess.c0_moveslist, c0_LuaChess.c0_sidemoves )
+    c0_LuaChess.printout ( "Can't parse " .. c0_LuaChess.ToString(c07_gaj) .. c07_col  .. ":" .. c0_move8)
 end
 
 return c0_PGN_ret
 --
 end
 --
-
 
 --
 --  Function......... : c0_get_next_moves
@@ -2501,124 +2085,55 @@ end
 --
 function c0_LuaChess.c0_get_FEN ( )
 --
-
-local c0_vert7=8
-local c0_horz7=1
-local c0_fs1=""
-local c0_em7=0
-local c0_at7=0
-
-c0_vert7=8
-while(c0_vert7>=1) do
-
-    c0_horz7=1
-    while(c0_horz7<=8) do
-
-        local c0_pos7 = string.char(96+c0_horz7) .. c0_LuaChess.ToString(c0_vert7)
-        c0_at7=c0_LuaChess.IndexOf( c0_LuaChess.c0_position, c0_pos7 )
-        if( c0_at7>=0 ) then
-
-            if( c0_em7>0 ) then
-                c0_fs1=c0_fs1 .. c0_LuaChess.ToString(c0_em7)
-                c0_em7=0
-            end
-            local c0_ch7=c0_LuaChess.Substr( c0_LuaChess.c0_position, c0_at7-1, 1 )
-            local c0_color7=c0_LuaChess.Substr( c0_LuaChess.c0_position, c0_at7-2, 1 )
-            if( c0_color7=="w" ) then
-                c0_fs1=c0_fs1 .. string.upper( c0_ch7 )
-            else
-                c0_fs1=c0_fs1 .. string.lower( c0_ch7 )
-            end
+local C=c0_LuaChess
+local ranks={}
+for v=8,1,-1 do
+    local row, empty = "", 0
+    for h=1,8 do
+        local color, figure = string.match(C.c0_position, "([wb])(%a)"..string.char(96+h)..v)
+        if color then
+            if empty>0 then row=row..empty empty=0 end
+            row = row .. (color=="w" and string.upper(figure) or string.lower(figure))
         else
-            c0_em7=c0_em7+1
+            empty=empty+1
         end
-        c0_horz7=c0_horz7+1
     end
-
- if( c0_em7>0 ) then
-    c0_fs1=c0_fs1 .. c0_LuaChess.ToString(c0_em7)
-    c0_em7=0
- end
-
- c0_vert7=c0_vert7-1
- if(c0_vert7<1) then
-	break
- end
-
- c0_fs1=c0_fs1 .. "/"
-
+    if empty>0 then row=row..empty end
+    ranks[#ranks+1]=row
 end
 
-local c0_col8="w"
-if(c0_LuaChess.c0_sidemoves<0) then
-	c0_col8="b"
+local side = (C.c0_sidemoves<0) and "b" or "w"
+
+-- FIX: standard KQkq order, always "-" when nobody can castle
+local castle=""
+if not (C.c0_w00 or C.c0_wKingmoved) then
+    if not C.c0_wRRockmoved then castle=castle.."K" end
+    if not C.c0_wLRockmoved then castle=castle.."Q" end
 end
-
-c0_fs1=c0_fs1 .. " " .. c0_col8 .. " "
-
-if(  (c0_LuaChess.c0_w00 or c0_LuaChess.c0_wKingmoved or (c0_LuaChess.c0_wLRockmoved and c0_LuaChess.c0_wRRockmoved ))  and
-     (c0_LuaChess.c0_b00 or c0_LuaChess.c0_bKingmoved or (c0_LuaChess.c0_bLRockmoved and c0_LuaChess.c0_bRRockmoved )) ) then
-        c0_fs1=c0_fs1 .. "- "
-else
-
-  if( not (c0_LuaChess.c0_w00 or c0_LuaChess.c0_wKingmoved ) and not c0_LuaChess.c0_wLRockmoved ) then
-    c0_fs1=c0_fs1 .. "Q"
-  end
-  if( not (c0_LuaChess.c0_w00 or c0_LuaChess.c0_wKingmoved ) and not c0_LuaChess.c0_wRRockmoved ) then
-    c0_fs1=c0_fs1 .. "K"
-  end
-  if( not (c0_LuaChess.c0_b00 or c0_LuaChess.c0_bKingmoved ) and not c0_LuaChess.c0_bLRockmoved ) then
-    c0_fs1=c0_fs1 .. "q"
-  end
-  if( not (c0_LuaChess.c0_b00 or c0_LuaChess.c0_bKingmoved ) and not c0_LuaChess.c0_bRRockmoved ) then
-    c0_fs1=c0_fs1 .. "k"
-  end
-  c0_fs1=c0_fs1 .. " "
-
+if not (C.c0_b00 or C.c0_bKingmoved) then
+    if not C.c0_bRRockmoved then castle=castle.."k" end
+    if not C.c0_bLRockmoved then castle=castle.."q" end
 end
+if castle=="" then castle="-" end
 
- local c0_enpass7="-"
-
- if(c0_LuaChess.c0_lastmovepawn>0) then
-
-	local c0_lmove7=c0_LuaChess.Substr( c0_LuaChess.c0_moveslist, string.len(c0_LuaChess.c0_moveslist )-4, 4 )
-	c0_vert7 = c0_LuaChess.byteAt(c0_lmove7,1)
-
-	if( c0_LuaChess.Substr(c0_lmove7,0,1)==c0_LuaChess.Substr(c0_lmove7,2,1) and
-		(c0_LuaChess.byteAt(c0_lmove7,0)-96==c0_LuaChess.c0_lastmovepawn ) and
-		 (( c0_LuaChess.Substr(c0_lmove7,1,1)=="7" and c0_LuaChess.Substr(c0_lmove7,3,1)=="5" ) or
-		  ( c0_LuaChess.Substr(c0_lmove7,1,1)=="2" and c0_LuaChess.Substr(c0_lmove7,3,1)=="4" )) ) then
-
-	 c0_at7=c0_LuaChess.IndexOf( c0_LuaChess.c0_position, c0_LuaChess.Substr(c0_lmove7, 2,2) )
-	 if( c0_at7>=0 and c0_LuaChess.Substr( c0_LuaChess.c0_position, c0_at7-1,1 )=="p" ) then
-
-		c0_enpass7=c0_LuaChess.Substr(c0_lmove7,0,1)
-		if( c0_LuaChess.Substr(c0_lmove7,1,1)=="7" ) then
-            c0_enpass7=c0_enpass7 .. "6"
-        else
-            c0_enpass7=c0_enpass7 .. "3"
-        end
-	 end
-	end
-end
-c0_fs1=c0_fs1 .. c0_enpass7 .. " "
-
-c0_fs1=c0_fs1 .. "0 "		-- position repeating moves....
-
-local c0_mcount7=1
-local c0_i7=0
-while( c0_i7<string.len(c0_LuaChess.c0_moveslist ) ) do
-
-	c0_i7=c0_i7+4
-	if((string.len(c0_LuaChess.c0_moveslist )>c0_i7) and (c0_LuaChess.Substr(c0_LuaChess.c0_moveslist ,c0_i7,1)=="[")) then
-        c0_i7=c0_i7+3
+-- FIX: en passant square works also right after loading a FEN
+local enpass="-"
+if C.c0_lastmovepawn>0 then
+    local file = string.char(96+C.c0_lastmovepawn)
+    local r = string.match(C.c0_moveslist, "%a%d%a(%d)$")
+    if r~="4" and r~="5" then r = (side=="w") and "5" or "4" end
+    local pawn = (r=="4") and "wp" or "bp"
+    if string.find(C.c0_position, pawn..file..r, 1, true) then
+        enpass = file .. (r=="4" and "3" or "6")
     end
-	c0_mcount7=c0_mcount7+0.5
 end
-c0_fs1=c0_fs1 .. ( c0_LuaChess.ToString(tonumber( c0_LuaChess.ToString(c0_mcount7) ))) .. " "
 
-return c0_fs1
+local plies=0
+for _ in string.gmatch((string.gsub(C.c0_moveslist, "%[.%]", "")), "....") do plies=plies+1 end
+local full = C.c0_base_fullmove + math.floor((plies + (C.c0_base_black and 1 or 0))/2)
 
+return table.concat(ranks,"/") .. " " .. side .. " " .. castle .. " " .. enpass .. " " ..
+    C.ToString(C.c0_halfmove) .. " " .. C.ToString(full) .. " "
 --
 end
 --
@@ -2742,15 +2257,6 @@ end
 
 -- castlings
 
-local c0_wK7=false
-local c0_wRL7=false
-local c0_wRR7=false
-local c0_wcastl7=false
-local c0_bK7=false
-local c0_bRL7=false
-local c0_bRR7=false
-local c0_bcastl7=false
-
 local c0_q7="-"
 if(c0_i7<string.len(c0_fs1)) then
 
@@ -2761,27 +2267,16 @@ if(c0_i7<string.len(c0_fs1)) then
  end
 end
 
-if( c0_LuaChess.IndexOf(c0_q7,"K")<0 ) then
-	c0_wRR7=true
-end
-if( c0_LuaChess.IndexOf(c0_q7,"Q")<0 ) then
-	c0_wRL7=true
-end
-
-if( c0_LuaChess.IndexOf(c0_q7,"k")<0 ) then
-	c0_bRR7=true
-end
-if( c0_LuaChess.IndexOf(c0_q7,"q")<0 ) then
-	c0_bRL7=true
-end
-
-if( c0_LuaChess.IndexOfslow(c0_q7,"-")>=0 ) then
-    c0_wK7=true
-    c0_bK7=true
-end
-
-
 c0_LuaChess.c0_fisch_castl_save(c0_q7,c0_fs2)
+
+-- FIX: a castling right needs the letter in FEN and king + rook on their squares
+local cst=c0_LuaChess.c0_fischer_cst
+local c0_wRL7 = not string.find(cst,"{wLR}",1,true)
+local c0_wRR7 = not string.find(cst,"{wRR}",1,true)
+local c0_bRL7 = not string.find(cst,"{bLR}",1,true)
+local c0_bRR7 = not string.find(cst,"{bRR}",1,true)
+local c0_wK7 = c0_wRL7 and c0_wRR7
+local c0_bK7 = c0_bRL7 and c0_bRR7
 
 while(c0_i7<string.len(c0_fs1)) do
     if( c0_LuaChess.Substr(c0_fs1,c0_i7,1)==" " ) then
@@ -2823,9 +2318,14 @@ while(c0_i7<string.len(c0_fs1)) do
     c0_i7=c0_i7+1
 end
 
--- remaining information is omitted
+-- half-move clock and move number
+local c0_half, c0_full = string.match(c0_LuaChess.SubstrAll(c0_fs1,c0_i7), "^(%d+)%s*(%d*)")
+c0_LuaChess.c0_halfmove = tonumber(c0_half) or 0
+c0_LuaChess.c0_base_fullmove = math.max(tonumber(c0_full) or 1, 1)
+c0_LuaChess.c0_base_black = (c0_side7move<0)
+c0_LuaChess.c0_base_FEN = c0_fen_str
 
-c0_LuaChess.c0_set_board_situation( c0_fs2, c0_wK7, c0_wRL7, c0_wRR7, c0_wcastl7, c0_bK7, c0_bRL7, c0_bRR7, c0_bcastl7, c0_enpass7, c0_LuaChess.c0_moveslist, c0_side7move )
+c0_LuaChess.c0_set_board_situation( c0_fs2, c0_wK7, c0_wRL7, c0_wRR7, false, c0_bK7, c0_bRL7, c0_bRR7, false, c0_enpass7, "", c0_side7move )
 
 --
 end
@@ -2850,7 +2350,13 @@ if( string.len(c0_LuaChess.c0_moveslist)>0 ) then
  end
 end
 
+-- FIX: replay from the position loaded by c0_set_FEN, if there was one
+local keep = c0_LuaChess.c0_start_FEN
+local fischer = c0_LuaChess.c0_fischer
+c0_LuaChess.c0_start_FEN = c0_LuaChess.c0_game_FEN()
 c0_LuaChess.c0_set_start_position( c0_movespre )
+c0_LuaChess.c0_start_FEN = keep
+c0_LuaChess.c0_fischer = fischer
 
 --
 end
@@ -2863,145 +2369,76 @@ end
 --
 function c0_LuaChess.c0_to_Crafty_standard (c0_move,c0_color47)
 --
+-- returns SAN and plays the move; "" if the move is illegal
+local C=c0_LuaChess
+local other = (c0_color47=="w") and "b" or "w"
+local san=""
+C.c0_become_from_engine = ""
 
-local c0_ret9=c0_LuaChess.c0_fischer_cst_tCr(c0_move)
- if(string.len(c0_ret9)>0) then
-
-	c0_LuaChess.c0_fischer_cstl_move(c0_move,false)
-	c0_LuaChess.c0_sidemoves = -c0_LuaChess.c0_sidemoves
-	return c0_ret9
- end
-
- local c0_pos9=c0_LuaChess.c0_position
- local c0_at9=c0_LuaChess.IndexOf( c0_LuaChess.c0_position, c0_LuaChess.Substr(c0_move,0,2) )
- local c0_at7=c0_LuaChess.IndexOf( c0_LuaChess.c0_position, c0_LuaChess.Substr(c0_move,2,2) )
- c0_LuaChess.c0_become_from_engine = ""
- if( string.len(c0_move)>4 ) then
-    c0_LuaChess.c0_become_from_engine = c0_LuaChess.Substr(c0_move,5,1)
- end
-
- if(c0_at9>=0 ) then
-
-  local c0_9figure=c0_LuaChess.Substr( c0_LuaChess.c0_position, c0_at9-1,1 )
-  local c0_9color=c0_LuaChess.Substr( c0_LuaChess.c0_position, c0_at9-2,1 )
-  if( c0_9color==c0_color47 ) then
-
-    local c0_Z4horiz=c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_move,0,1),0) - 96
-    local c0_Z4vert=tonumber(c0_LuaChess.Substr(c0_move,1,1))
-    local c0_Z4from_at72 = c0_LuaChess.ToString(c0_Z4vert) .. c0_LuaChess.ToString(c0_Z4horiz)
-    local c0_Z5horiz=c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_move,2,1),0) - 96
-    local c0_Z5vert=tonumber(c0_LuaChess.Substr(c0_move,3,1))
-    local c0_Z5to_at72 = c0_LuaChess.ToString(c0_Z5vert) .. c0_LuaChess.ToString(c0_Z5horiz)
-
-    if( string.len(c0_LuaChess.c0_become_from_engine)==0 and c0_9figure=="p" and (c0_Z5vert==8 or c0_Z5vert==1) ) then
-        c0_LuaChess.c0_become_from_engine = "Q"
+local function suffix()
+    if C.c0_is_check_to_king(other) then
+        if C.c0_is_mate_to_king(other, true) then return "#" end
+        return "+"
     end
+    return ""
+end
 
-    if( c0_LuaChess.c0_can_be_moved( c0_Z4from_at72,c0_Z5to_at72,false ) ) then
+if C.c0_fischer and (string.sub(c0_move,1,4)=="00**" or string.sub(c0_move,1,4)=="000*") then
+    local long = (string.sub(c0_move,1,4)=="000*")
+    if not C.c0_fischer_can_castle(c0_color47,long) then return "" end
+    C.c0_fischer_cstl_move(c0_move,false)
+    C.c0_sidemoves = -C.c0_sidemoves
+    return (long and "O-O-O" or "O-O") .. suffix()
+end
 
-    if( c0_9figure~="p" ) then
+local from, to = string.sub(c0_move,1,2), string.sub(c0_move,3,4)
+local color, figure = string.match(C.c0_position, "([wb])(%a)"..from)
+if color~=c0_color47 then return "" end
 
-	local c0_figc9=0
-    	local c0_i4=0
-	while(string.len(c0_LuaChess.c0_position)>c0_i4) do
+local from88 = string.sub(from,2,2) .. (from:byte()-96)
+local to88 = string.sub(to,2,2) .. (to:byte()-96)
+if not C.c0_can_be_moved(from88, to88, false) then return "" end
 
-        local c0_Q4color=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4,1)
-        local c0_Q4figure=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+1,1)
-        if(c0_Q4color==c0_color47 and c0_9figure==c0_Q4figure) then
-            c0_figc9=c0_figc9+1
+local capture = string.find(C.c0_position, to, 1, true) ~= nil or (figure=="p" and from:byte()~=to:byte())
+local promo = ""
+if figure=="p" and (string.sub(to,2,2)=="8" or string.sub(to,2,2)=="1") then
+    promo = string.match(c0_move, "%[([NBRQ])%]") or "Q"
+end
+
+if figure=="K" and not C.c0_fischer and (c0_move:sub(1,4)=="e1g1" or c0_move:sub(1,4)=="e8g8") then
+    san="O-O"
+elseif figure=="K" and not C.c0_fischer and (c0_move:sub(1,4)=="e1c1" or c0_move:sub(1,4)=="e8c8") then
+    san="O-O-O"
+elseif figure=="p" then
+    if capture then san = string.sub(from,1,1).."x" end
+    san = san .. to
+    if promo~="" then san = san .. "=" .. promo end
+else
+    -- FIX: standard disambiguation - file, else rank, else both
+    local others, samefile, samerank = 0, false, false
+    for f, r in string.gmatch(C.c0_position, c0_color47..figure.."(%a)(%d)") do
+        if f..r~=from and C.c0_can_be_moved(r..(f:byte()-96), to88, false) then
+            others = others + 1
+            if f==string.sub(from,1,1) then samefile=true end
+            if r==string.sub(from,2,2) then samerank=true end
         end
-        c0_i4=c0_i4+5
     end
-
-    c0_i4=0
-	while(string.len(c0_LuaChess.c0_position)>c0_i4) do
-
-        c0_Q4color=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4,1)
-        c0_Q4figure=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+1,1)
-        local c0_Q4horiz=c0_LuaChess.byteAt(c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+2,1),0) - 96
-        local c0_Q4vert=tonumber(c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+3,1))
-        local c0_Q4from_at72 = c0_LuaChess.ToString(c0_Q4vert) .. c0_LuaChess.ToString(c0_Q4horiz)
-        local c0_Q4from_at7 = c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+2,2)
-
-        if(c0_Q4color==c0_color47 and c0_9figure==c0_Q4figure and c0_Q4from_at7 ~=c0_LuaChess.Substr(c0_move,0,2) ) then
-
-		 if( c0_LuaChess.c0_can_be_moved( c0_Q4from_at72, c0_Z5to_at72,false)) then
-
-			if( c0_figc9 < 3 and c0_Z4horiz~=c0_Q4horiz ) then
-				c0_ret9 = c0_ret9 .. c0_LuaChess.Substr(c0_move,0,1)
-			else
-				c0_ret9 = c0_ret9 .. c0_LuaChess.Substr(c0_move,0,2) .. "-"
-			end
-			break
-		 end
-		end
-        c0_i4=c0_i4+5
+    san = figure
+    if others>0 then
+        if not samefile then san = san .. string.sub(from,1,1)
+        elseif not samerank then san = san .. string.sub(from,2,2)
+        else san = san .. from end
     end
+    if capture then san = san .. "x" end
+    san = san .. to
+end
 
-    end
+C.c0_become_from_engine = promo
+C.c0_moveto(from88, to88, false)
+C.c0_sidemoves = -C.c0_sidemoves
+C.c0_become_from_engine = ""
 
-	c0_LuaChess.c0_moveto( c0_Z4from_at72,c0_Z5to_at72,false )
-	c0_LuaChess.c0_sidemoves = -c0_LuaChess.c0_sidemoves
-
-	if( c0_9figure=="K" and c0_9color=="w" and c0_LuaChess.Substr(c0_move,0,4) == "e1g1" ) then
-        c0_ret9="O-O"
-	else if( c0_9figure=="K" and c0_9color=="b" and c0_LuaChess.Substr(c0_move,0,4) == "e8g8" ) then
-        c0_ret9="O-O"
-	else if( c0_9figure=="K" and c0_9color=="w" and c0_LuaChess.Substr(c0_move,0,4) == "e1c1" ) then
-        c0_ret9="O-O-O"
-	else if( c0_9figure=="K" and c0_9color=="b" and c0_LuaChess.Substr(c0_move,0,4) == "e8c8" ) then
-        c0_ret9="O-O-O"
-	else
-
-        if (c0_9figure~="p") then
-
-            c0_ret9 = c0_9figure .. c0_ret9
-        end
-
-		if( string.len(c0_pos9) > string.len(c0_LuaChess.c0_position) ) then
-
-			 if( (string.len(c0_ret9)>0) and c0_LuaChess.Substr( c0_ret9, string.len(c0_ret9)-1,1)=="-" ) then
-                c0_ret9=c0_LuaChess.Substr(c0_ret9,0,string.len(c0_ret9)-1)
-             end
-			 c0_ret9 = c0_ret9 .. "x"
-		end
-
-		if( string.len(c0_ret9)>0 and c0_LuaChess.Substr(c0_ret9,0,1)=="x" ) then
-            c0_ret9= c0_LuaChess.Substr(c0_move,0,1) .. c0_ret9
-        end
-
-		c0_ret9 = c0_ret9 .. c0_LuaChess.Substr(c0_move,2,2)
-
-		if( string.len(c0_LuaChess.c0_become_from_engine)>0 ) then
-            c0_ret9 = c0_ret9 .. "=" .. c0_LuaChess.c0_become_from_engine
-        end
-        local c0_color49="w"
-        if( c0_color47=="w" ) then
-		c0_color49="b"
-	end
-
-
-            if( c0_LuaChess.c0_is_check_to_king( c0_color49 ) ) then
-
-		if( c0_LuaChess.c0_is_mate_to_king( c0_color49, true ) ) then
-			c0_ret9 = c0_ret9 .. "#"
-		else
-			c0_ret9 = c0_ret9 .. "+"
-		end
-            end
-
-        end
-        end
-        end
-        end
-
-      end
-
-   end
-
- end
-
-return c0_ret9
+return san .. suffix()
 --
 end
 --
@@ -3013,198 +2450,78 @@ end
 --
 function c0_LuaChess.c0_from_Crafty_standard (c0_move,c0_color47)
 --
+-- returns "" for unreadable, illegal or ambiguous moves (never crashes)
+local C=c0_LuaChess
+local m=string.gsub(c0_move, "e%.p%.", "")
+m=string.gsub(m, "ep$", "")
+m=string.gsub(m, "[%+#!%?]", "")
+m=string.gsub(m, "\194\177", "")           -- UTF-8 plus-minus sign
+m=string.gsub(m, "[%-=]+$", "")            -- trailing "+-", "-+", "="
 
-c0_move=string.gsub( c0_move, "ep", "" )
-c0_move=string.gsub( c0_move, "8Q", "8=Q" )
-c0_move=string.gsub( c0_move, "8R", "8=R" )
-c0_move=string.gsub( c0_move, "8B", "8=B" )
-c0_move=string.gsub( c0_move, "8N", "8=N" )
-c0_move=string.gsub( c0_move, "1Q", "1=Q" )
-c0_move=string.gsub( c0_move, "1R", "1=R" )
-c0_move=string.gsub( c0_move, "1B", "1=B" )
-c0_move=string.gsub( c0_move, "1N", "1=N" )
+local castle=string.gsub(m, "0", "O")
+castle=string.match(castle, "^(O%-O%-O)$") or string.match(castle, "^(O%-O)$")
+if castle then
+    local long = (castle=="O-O-O")
+    if C.c0_fischer then
+        if not C.c0_fischer_can_castle(c0_color47,long) then return "" end
+        return long and "000*" or "00**"
+    end
+    local r = (c0_color47=="w") and "1" or "8"
+    local v = (c0_color47=="w") and "1" or "8"
+    local file = long and "3" or "7"
+    if string.find(C.c0_position, c0_color47.."Ke"..r, 1, true) and
+        C.c0_can_be_moved(v.."5", v..file, false) then
+        return "e"..r..(long and "c" or "g")..r.."[0]"
+    end
+    return ""
+end
 
-local c0_becomes7=""
-local c0_sh7=c0_LuaChess.IndexOfslow(c0_move,"=")
+local figure, file1, rank1, to, promo =
+    string.match(m, "^([NBRQK]?)([a-h]?)([1-8]?)[xX:%-]?([a-h][1-8])[=/]?%(?([NBRQnbrq]?)%)?$")
 
-local c0_ret7=c0_LuaChess.c0_fischer_cst_fCr(c0_move)
-
-local c0_sk8="{ab}{ba}{bc}{cb}{cd}{dc}{de}{ed}{ef}{fe}{fg}{gf}{gh}{hg}"
-
-if(string.len(c0_ret7)>0) then
-    return c0_ret7
-else
-if(string.len(c0_move)>4 and (c0_LuaChess.Substr(c0_move,0,5)=="O-O-O" or c0_LuaChess.Substr(c0_move,0,5)=="0-0-0")) then
-
-        if(c0_color47=="w") then
-
-		  if(c0_LuaChess.IndexOf( c0_LuaChess.c0_position,"wKc1")<0 and c0_LuaChess.c0_can_be_moved( "15","13",false) ) then
-            c0_ret7="e1c1[0]"
-          end
-
-        else
-
-		  if(c0_LuaChess.IndexOf( c0_LuaChess.c0_position,"bKc8")<0 and c0_LuaChess.c0_can_be_moved( "85","83",false) ) then
-            c0_ret7="e8c8[0]"
-          end
-
+if not figure then
+    -- short pawn capture like "ed" or "ed=Q"
+    local f1, f2, p = string.match(m, "^([a-h])x?([a-h])=?([NBRQ]?)$")
+    if not f1 or math.abs(f1:byte()-f2:byte())~=1 then return "" end
+    local found, count = "", 0
+    for r in string.gmatch(C.c0_position, c0_color47.."p"..f1.."(%d)") do
+        local r2 = tonumber(r) + (c0_color47=="w" and 1 or -1)
+        if r2>=1 and r2<=8 and
+            (C.c0_position:find(f2..r2,1,true) or C.c0_lastmovepawn==f2:byte()-96) and
+            C.c0_can_be_moved( r..(f1:byte()-96), r2..(f2:byte()-96), false) then
+            found, count = f1..r..f2..r2, count+1
+            if r2==8 or r2==1 then found = found.."["..(p~="" and p or "Q").."]" end
         end
-else
-if(string.len(c0_move)>2 and (c0_LuaChess.Substr(c0_move,0,3)=="O-O" or c0_LuaChess.Substr(c0_move,0,3)=="0-0")) then
-
-        if(c0_color47=="w") then
-
-		  if(c0_LuaChess.IndexOf( c0_LuaChess.c0_position,"wKg1")<0 and c0_LuaChess.c0_can_be_moved( "15","17",false) ) then
-            c0_ret7="e1g1[0]"
-          end
-
-        else
-
-		  if(c0_LuaChess.IndexOf( c0_LuaChess.c0_position,"bKg8")<0 and c0_LuaChess.c0_can_be_moved( "85","87",false) ) then
-            c0_ret7="e8g8[0]"
-          end
-
-        end
-
-else
-if( c0_LuaChess.IndexOfslow(c0_sk8, c0_LuaChess.Substr(c0_move,0,2))>=0 ) then
-
-    local c0_Z81horiz=c0_LuaChess.byteAt(c0_move,0) - 96
-    local c0_Z82horiz=c0_LuaChess.byteAt(c0_move,1) - 96
-
-    local c0_i8=0
-    while( string.len(c0_LuaChess.c0_position)>c0_i8) do
-
-	local c0_Z8color=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i8,1)
-	local c0_Z8figure=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i8+1,1)
-	local c0_Z8horiz=c0_LuaChess.byteAt(c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i8+2,1),0) - 96
-	local c0_Z8vert=tonumber(c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i8+3,1))
-    local c0_Z82vert
-    if(c0_color47=="w") then
-        c0_Z82vert=c0_Z8vert+1
-    else
-        c0_Z82vert=c0_Z8vert-1
     end
-	local c0_Z8from_at72 = c0_LuaChess.ToString(c0_Z8vert) .. c0_LuaChess.ToString(c0_Z8horiz)
-	local c0_Z8to_at72 = c0_LuaChess.ToString(c0_Z82vert) .. c0_LuaChess.ToString(c0_Z82horiz)
-
-	if(c0_Z8color==c0_color47 and c0_Z8figure=="p" and c0_Z81horiz==c0_Z8horiz ) then
-
-		if( c0_LuaChess.c0_can_be_moved( c0_Z8from_at72, c0_Z8to_at72,false) ) then
-
-			c0_ret7=c0_LuaChess.c0_convE777(c0_Z8from_at72) .. c0_LuaChess.c0_convE777(c0_Z8to_at72)
-			break
-
-        end
-
-    end
-    c0_i8=c0_i8+5
-
-    end
-
-	if(c0_sh7>=0) then
-
-        c0_becomes7="[" .. c0_LuaChess.Substr(c0_move,c0_sh7+1,1) .. "]"
-	end
-    c0_ret7=c0_ret7 .. c0_becomes7
-
-else
-
- local c0_cp7=string.len(c0_move)
-
- local c0_figure7=c0_LuaChess.Substr(c0_move,0,1)
- if(c0_figure7=="N" or c0_figure7=="B" or c0_figure7=="R" or c0_figure7=="Q" or c0_figure7=="K") then
-    c0_move = c0_LuaChess.SubstrAll(c0_move,1)
-
- else
-    c0_figure7="p"
- end
-
- if(c0_sh7>=0) then
-
-	c0_becomes7="[" .. c0_LuaChess.Substr(c0_move,c0_sh7+1,1) .. "]"
-	c0_move = c0_LuaChess.Substr(c0_move, 0, c0_sh7)
- end
- c0_move=string.gsub( c0_move, "+", "" )
- c0_move=string.gsub( c0_move, "-", "" )
- c0_move=string.gsub( c0_move, "x", "" )
- c0_move=string.gsub( c0_move, "X", "" )
- c0_move=string.gsub( c0_move, "#", "" )
- c0_move=string.gsub( c0_move, "!", "" )
- c0_move=string.gsub( c0_move, "?", "" )
-
- c0_cp7=string.len(c0_move)
- c0_cp7=c0_cp7-1
- local c0_to_at7 = c0_LuaChess.Substr(c0_move, c0_cp7-1,2)
- local c0_vert72=tonumber(c0_LuaChess.Substr(c0_move, c0_cp7,1))
- c0_cp7=c0_cp7-1
- local c0_horiz72=c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_move, c0_cp7,1),0) - 96
- c0_cp7=c0_cp7-1
- local c0_to_at72 = c0_LuaChess.ToString(c0_vert72) .. c0_LuaChess.ToString(c0_horiz72)
- local c0_vert71=0
- local c0_horiz71=0
-
- if(c0_cp7>=0) then
-
-    c0_vert71=tonumber(c0_LuaChess.Substr(c0_move,c0_cp7,1))
-    if((c0_vert71==nil) or (c0_vert71<1 or c0_vert71>8)) then
-        c0_vert71=0
-    else
-        c0_cp7=c0_cp7-1
-    end
-
-  else
-    c0_vert71=0
-  end
-
- if(c0_cp7>=0) then
-
-  c0_horiz71=c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_move,c0_cp7,1),0) - 96
-  c0_cp7=c0_cp7-1
-
-  if(c0_horiz71<1 or c0_horiz71>8) then
-
-    c0_horiz71=0
-  end
-
- else
-    c0_horiz71=0
- end
-
- local c0_i4=0
- while(string.len(c0_LuaChess.c0_position)>c0_i4) do
-
-	local c0_Z4color=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4,1)
-	local c0_Z4figure=c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+1,1)
-	local c0_Z4horiz=c0_LuaChess.byteAt(c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+2,1),0) - 96
-	local c0_Z4vert=tonumber(c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+3,1))
-	local c0_Z4from_at72 = c0_LuaChess.ToString(c0_Z4vert) .. c0_LuaChess.ToString(c0_Z4horiz)
-	local c0_Z4from_at7 = c0_LuaChess.Substr( c0_LuaChess.c0_position,c0_i4+2,2)
-
-	if(c0_Z4color==c0_color47 and c0_figure7==c0_Z4figure) then
-
-		 if((c0_vert71==0 or c0_vert71==c0_Z4vert) and
-			(c0_horiz71==0 or c0_horiz71==c0_Z4horiz) ) then
-
-				if( c0_LuaChess.c0_can_be_moved( c0_Z4from_at72,c0_to_at72,false)) then
-
-					c0_ret7 = c0_Z4from_at7 .. c0_to_at7 .. c0_becomes7
-					break
-				end
-		 end
-
-    end
-
-    c0_i4=c0_i4+5
- end
-
-end
-end
-end
+    return count==1 and found or ""
 end
 
-return c0_ret7
+if figure=="" then figure="p" end
+local torank = string.sub(to,2,2)
+local lastrank = (torank=="1" or torank=="8")
+if promo~="" and (figure~="p" or not lastrank) then return "" end
 
+local to88 = torank .. (string.byte(to,1)-96)
+local found, count = "", 0
+local pos = C.c0_position
+for f, r in string.gmatch(pos, c0_color47..figure.."(%a)(%d)") do
+    -- a pawn move without origin file is never a capture
+    local f1 = file1
+    if figure=="p" and file1=="" then f1 = string.sub(to,1,1) end
+    if (f1=="" or f1==f) and (rank1=="" or rank1==r) and
+        C.c0_can_be_moved( r..(f:byte()-96), to88, false) then
+        found, count = f..r..to, count+1
+    end
+end
+if count~=1 then return "" end
+
+if figure=="p" and lastrank then
+    found = found .. "[" .. (promo~="" and string.upper(promo) or "Q") .. "]"
+elseif figure=="K" and not C.c0_fischer and
+    (found=="e1g1" or found=="e1c1" or found=="e8g8" or found=="e8c8") then
+    found = found .. "[0]"
+end
+return found
 --
 end
 --
@@ -3271,7 +2588,7 @@ if(ply_depth > 0) then
 
         if(eval >= beta) then
             ret_eval=beta
-            c0_z=1000      -- return
+            c0_z=string.len(NextMoves)      -- return
         else
 
            if(eval > alpha) then
@@ -3397,7 +2714,7 @@ local c0_NMoves=""
 local c0_OName=""
 local c0_op=""
 
-c0_fmoves=string.gsub (c0_fmoves,"[0]","" )
+c0_fmoves=string.gsub (c0_fmoves,"%[0%]","" )
 
 c0_i=1
 while( c0_i<12 ) do
@@ -3924,115 +3241,46 @@ end
 --
 function c0_LuaChess.c0_fisch_castl_save (c0_fen_c,c0_fen_pos)
 --
-
+-- accepts KQkq (outermost rook) and Shredder/X-FEN file letters like HAha or GDgd
 c0_LuaChess.c0_fischer_cst = ""
-local atW=c0_LuaChess.IndexOf(c0_fen_pos,"wK")
-local atB=c0_LuaChess.IndexOf(c0_fen_pos,"bK")
+local wk = string.match(c0_fen_pos,"wK(%a)1;")
+local bk = string.match(c0_fen_pos,"bK(%a)8;")
+local cst = ""
+if wk then cst = cst .. "{wK}wK"..wk.."1;" end
+if bk then cst = cst .. "{bK}bK"..bk.."8;" end
 
-if(atW>=0 and atB>=0) then
-
-	c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst..
-        ("{wK}"..c0_LuaChess.Substr(c0_fen_pos,atW,5).."{bK}"..c0_LuaChess.Substr(c0_fen_pos,atB,5))
-
-    local c0_q8=1
-	while(c0_q8<=16) do
-
-        local c0_99=0
-        if(c0_q8<9) then
-            c0_99= 96+c0_q8
-        else
-            c0_99=64+c0_q8-8
+for _, color in ipairs({"w","b"}) do
+    local k = (color=="w") and wk or bk
+    local rank = (color=="w") and "1" or "8"
+    if k then
+        local rooks = {}
+        for f=string.byte("a"), string.byte("h") do
+            local ch=string.char(f)
+            if string.find(c0_fen_pos, color.."R"..ch..rank, 1, true) then rooks[#rooks+1]=ch end
         end
-		local c0_ch=string.char(c0_99)
-
-		local c0_cl="w"
-        if(c0_q8<9) then
-            c0_cl= "b"
-        end
-
-		local c0_vt="1"
-        if(c0_q8<9) then
-            c0_vt="8"
-        end
-
-        if(c0_q8<9) then
-            c0_99=96+c0_q8-0
-        else
-            c0_99=96+c0_q8-8
-        end
-
-	local c0_hz=string.char(c0_99)
-	local c0_rook=c0_cl.."R"..c0_hz..c0_vt..";"
-
-	if(c0_LuaChess.IndexOfslow(c0_fen_c,c0_ch)>=0 and c0_LuaChess.IndexOfslow(c0_fen_pos,c0_rook)>=0) then
-
-	if(c0_q8<9) then
-
-	  if(c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_fen_pos,atB+2,1),0)>c0_LuaChess.byteAt(c0_hz,0)) then
-            		c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{bLR}"
-	  else
-            		c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{bRR}"
-          end
-
-         else
-
-		  if(c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_fen_pos,atW+2,1),0)>c0_LuaChess.byteAt(c0_hz,0)) then
-            c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{wLR}"
-		  else
-            c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{wRR}"
-          end
-
-         end
-
-		 c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst..c0_rook
-        end
-
-       c0_q8=c0_q8+1
-	end
-
-    local c0_q8=0
-	while(c0_q8<string.len(c0_fen_pos)) do
-
-		local c0_pc=c0_LuaChess.Substr(c0_fen_pos,c0_q8+1,1)
-		if(c0_pc=="R") then
-
-            local c0_cl=c0_LuaChess.Substr(c0_fen_pos,c0_q8,1)
-            local c0_hz=c0_LuaChess.Substr(c0_fen_pos,c0_q8+2,1)
-            local c0_rook=c0_LuaChess.Substr(c0_fen_pos,c0_q8,5)
-
-            if(c0_cl=="w") then
-
-                if(c0_LuaChess.IndexOfslow(c0_LuaChess.c0_fischer_cst,"{wLR}")<0 and c0_LuaChess.IndexOfslow(c0_fen_c,"Q")>=0 and
-                    c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_fen_pos,atW+2,1),0)>c0_LuaChess.byteAt(c0_hz,0)) then
-                    c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{wLR}"..c0_rook
+        local left, right
+        for letter in string.gmatch(c0_fen_c, "%a") do
+            if (letter==string.upper(letter)) == (color=="w") then
+                local l = string.lower(letter)
+                if l=="q" then
+                    if rooks[1] and rooks[1]<k then left=rooks[1] end
+                elseif l=="k" then
+                    if rooks[#rooks] and rooks[#rooks]>k then right=rooks[#rooks] end
                 else
-                    if(c0_LuaChess.IndexOfslow(c0_LuaChess.c0_fischer_cst,"{wRR}")<0 and c0_LuaChess.IndexOfslow(c0_fen_c,"K")>=0 and
-                        c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_fen_pos,atW+2,1),0)<c0_LuaChess.byteAt(c0_hz,0)) then
-                        c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{wRR}"..c0_rook
+                    for _, f in ipairs(rooks) do
+                        if f==l then
+                            if f<k then left=f else right=f end
+                        end
                     end
                 end
-
-            else
-
-                if(c0_LuaChess.IndexOfslow(c0_LuaChess.c0_fischer_cst,"{bLR}")<0 and c0_LuaChess.IndexOfslow(c0_fen_c,"q")>=0 and
-                    c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_fen_pos,atB+2,1),0)>c0_LuaChess.byteAt(c0_hz,0)) then
-                        c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{bLR}"..c0_rook
-                else
-                    if(c0_LuaChess.IndexOfslow(c0_LuaChess.c0_fischer_cst,"{bRR}")<0 and c0_LuaChess.IndexOfslow(c0_fen_c,"k")>=0 and
-                        c0_LuaChess.byteAt(c0_LuaChess.Substr(c0_fen_pos,atB+2,1),0)<c0_LuaChess.byteAt(c0_hz,0)) then
-                        c0_LuaChess.c0_fischer_cst = c0_LuaChess.c0_fischer_cst.."{bRR}"..c0_rook
-                    end
-                end
-
             end
-
         end
-
-        c0_q8=c0_q8+5
-	end
-
+        if left then cst = cst .. "{"..color.."LR}"..color.."R"..left..rank..";" end
+        if right then cst = cst .. "{"..color.."RR}"..color.."R"..right..rank..";" end
+    end
 end
 
+c0_LuaChess.c0_fischer_cst = cst
 --
 end
 --
@@ -4073,6 +3321,9 @@ local opos = c0_LuaChess.c0_position;
  
 local cDret='';
 local cDp0="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
+-- FIX: a position can have more than 61 moves (up to 218)
+cDp0 = cDp0 .. "!#$%&'()+,-./:;<=>?@[]^_`{|}~";
+for b=128,255 do cDp0 = cDp0 .. string.char(b); end
 local cDp = c0_LuaChess.c0_get_next_moves();
 local cDp1='';
 
@@ -4110,7 +3361,7 @@ if ch7==1 then
 
 else
 	if ch7==-1 then
-	  local c5 = c0_LuaChess.IndexOf(cDp0,P1);
+	  local c5 = c0_LuaChess.IndexOfslow(cDp0,P1);
 	  local cDmove = c0_LuaChess.Substr(cDp1, c5*8,7);
 	  local c4 = c0_LuaChess.Substr(cDmove,5,1);
 	  c0_LuaChess.c0_become_from_engine = c4;
@@ -4150,14 +3401,12 @@ local  c0_1save_moveslist= c0_LuaChess.c0_moveslist;
 c0_LuaChess.c0_moveslist = "";		-- will contain moves on return...
 
 
-if( string.len( c0_LuaChess.c0_start_FEN ) >0 ) then
-	c0_LuaChess.c0_set_FEN( c0_LuaChess.c0_start_FEN )
-	if(c0_LuaChess.c0_fischer) then
-        c0_LuaChess.c0_fischer_adjustmoved()
-    end
+if( string.len( c0_LuaChess.c0_game_FEN() ) >0 ) then
+	c0_LuaChess.c0_set_FEN( c0_LuaChess.c0_game_FEN() )
+	c0_LuaChess.c0_moveslist = ""
 else
 
-
+c0_LuaChess.c0_halfmove = 0
 c0_LuaChess.c0_position = "wpa2,wpb2,wpc2,wpd2,wpe2,wpf2,wpg2,wph2," ..
 "wRa1,wNb1,wBc1,wQd1,wKe1,wBf1,wNg1,wRh1," ..
 "bpa7,bpb7,bpc7,bpd7,bpe7,bpf7,bpg7,bph7," ..
