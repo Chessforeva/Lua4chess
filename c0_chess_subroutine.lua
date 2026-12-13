@@ -1546,11 +1546,11 @@ c0_LuaChess.c0_PGN_header = "";
 
 c0_LuaChess.c0_PG_sh = "";
 
-c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text,"  ", " " )
-
 c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text, "\r", " " )
 c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text, "\n", " " )
 c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text, "\t", " " )
+
+c0_LuaChess.PGN_text = string.gsub( c0_LuaChess.PGN_text,"  ", " " )
 
 local str2=c0_LuaChess.PGN_text
 
@@ -1767,6 +1767,10 @@ if( string.len(c0_LuaChess.c0_start_FEN)>0 ) then
     str= ( "{[FEN " .. c0_LuaChess.c0_start_FEN .. "]} " ) .. str
     if(c0_LuaChess.IndexOf(c0_LuaChess.c0_start_FEN," b ")>0) then
         color7="b"
+    end
+    c0_LuaChess.c0_set_FEN( c0_LuaChess.c0_start_FEN )
+    if(c0_LuaChess.c0_fischer) then
+	c0_LuaChess.c0_fischer_adjustmoved()
     end
 else
 
