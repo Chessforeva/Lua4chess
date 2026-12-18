@@ -1,4 +1,26 @@
-﻿-- Lua (www.lua.org) for chess logic with samples
+﻿-- ======================================================================
+-- Fix.dec.2026 - issues solved in this version (each change in the code
+-- is marked with a "Fix.dec.2026" comment):
+--  1. c0_moveto: castling flags (wKingmoved, wLRockmoved, wRRockmoved and
+--     the black ones) were updated only for NON-capturing moves. A rook or
+--     king that captured left its flag false, so castling could be offered
+--     without a rook, c0_get_FEN() could print K/Q/k/q rights that no longer
+--     exist, and gsub("h1","f1") could relocate an unrelated piece.
+--  2. c0_to_Crafty_standard: castling moves (O-O, O-O-O) never got "+" or
+--     "#". (The "stalemate gets #" problem of the C# version does NOT exist
+--     here: the mate test is only called when the king is in check.)
+--  3. c0_to_Crafty_standard: Fischer-random castling (0-0, 0-0-0) never got
+--     "+" or "#" either.
+--  4. c0_PGN_header was initialised as a table {nil}; c0_put_to_PGN crashed
+--     if called before any PGN was parsed. Now an empty string.
+--  5. ToString: string.format("%d", 1.5) raises an error in Lua 5.3+; this
+--     broke c0_get_FEN() after an odd number of half-moves. Now math.floor.
+--  6. c0_get_FEN: castling field was written as QKqk; now standard KQkq.
+-- Not changed: the position strings, short encoding and PGN parsing, so
+-- existing .js code that uses the short encoding stays compatible.
+-- ======================================================================
+
+-- Lua (www.lua.org) for chess logic with samples
 -- Board in variables, moves, FEN & PGN functions
 -- A ready code for free usage in any type of project
 -- no clock, no chess engine
@@ -46,7 +68,7 @@ c0_LuaChess.c0_PG_viewer = true
 
 c0_LuaChess.c0_PG_1 = ""
 
-c0_LuaChess.c0_PGN_header= {nil}
+c0_LuaChess.c0_PGN_header= ""   -- Fix.dec.2026: was {nil}, a table; string.len() failed in c0_put_to_PGN
 
 c0_LuaChess.c0_PGN_short = true;
 c0_LuaChess.c0_PG_sh = "";
@@ -303,7 +325,7 @@ function c0_LuaChess.ToString ( n )
 if(n==nil) then
     return("NULL")
 else
-    return string.format("%d",n)
+    return string.format("%d",math.floor(n))   -- Fix.dec.2026: Lua 5.3+ errors on non-integer floats (e.g. 1.5 in c0_get_FEN)
 end
 --
 end
@@ -1249,7 +1271,7 @@ end
 	c0_LuaChess.c0_bRRockmoved = true
    end
 
- else
+ end   -- Fix.dec.2026: was "else". Rook/king moved-flags below are now updated for captures too
 
     if(c0_figure=="R") then
 
@@ -1341,7 +1363,7 @@ end
     end
 
  end
-end
+-- Fix.dec.2026: the "end" that used to close the capture if/else was removed here (see line above)
 
  if(c0_figure=="p")	then	-- pawn
 
@@ -2569,17 +2591,18 @@ if(  (c0_LuaChess.c0_w00 or c0_LuaChess.c0_wKingmoved or (c0_LuaChess.c0_wLRockm
         c0_fs1=c0_fs1 .. "- "
 else
 
-  if( not (c0_LuaChess.c0_w00 or c0_LuaChess.c0_wKingmoved ) and not c0_LuaChess.c0_wLRockmoved ) then
-    c0_fs1=c0_fs1 .. "Q"
-  end
+  -- Fix.dec.2026: castling letters now written in standard FEN order K Q k q (was Q K q k)
   if( not (c0_LuaChess.c0_w00 or c0_LuaChess.c0_wKingmoved ) and not c0_LuaChess.c0_wRRockmoved ) then
     c0_fs1=c0_fs1 .. "K"
   end
-  if( not (c0_LuaChess.c0_b00 or c0_LuaChess.c0_bKingmoved ) and not c0_LuaChess.c0_bLRockmoved ) then
-    c0_fs1=c0_fs1 .. "q"
+  if( not (c0_LuaChess.c0_w00 or c0_LuaChess.c0_wKingmoved ) and not c0_LuaChess.c0_wLRockmoved ) then
+    c0_fs1=c0_fs1 .. "Q"
   end
   if( not (c0_LuaChess.c0_b00 or c0_LuaChess.c0_bKingmoved ) and not c0_LuaChess.c0_bRRockmoved ) then
     c0_fs1=c0_fs1 .. "k"
+  end
+  if( not (c0_LuaChess.c0_b00 or c0_LuaChess.c0_bKingmoved ) and not c0_LuaChess.c0_bLRockmoved ) then
+    c0_fs1=c0_fs1 .. "q"
   end
   c0_fs1=c0_fs1 .. " "
 
@@ -2877,6 +2900,18 @@ local c0_ret9=c0_LuaChess.c0_fischer_cst_tCr(c0_move)
 
 	c0_LuaChess.c0_fischer_cstl_move(c0_move,false)
 	c0_LuaChess.c0_sidemoves = -c0_LuaChess.c0_sidemoves
+	-- Fix.dec.2026: Fischer-random castling (0-0 / 0-0-0) now also gets "+" or "#"
+	local c0_colorF="w"
+	if( c0_color47=="w" ) then
+		c0_colorF="b"
+	end
+	if( c0_LuaChess.c0_is_check_to_king( c0_colorF ) ) then
+		if( c0_LuaChess.c0_is_mate_to_king( c0_colorF, true ) ) then
+			c0_ret9 = c0_ret9 .. "#"
+		else
+			c0_ret9 = c0_ret9 .. "+"
+		end
+	end
 	return c0_ret9
  end
 
@@ -2983,6 +3018,13 @@ local c0_ret9=c0_LuaChess.c0_fischer_cst_tCr(c0_move)
 		if( string.len(c0_LuaChess.c0_become_from_engine)>0 ) then
             c0_ret9 = c0_ret9 .. "=" .. c0_LuaChess.c0_become_from_engine
         end
+        end
+        end
+        end
+        end
+
+        -- Fix.dec.2026: the check/mate suffix block below was moved out of the final else,
+        -- so castling moves (O-O, O-O-O) now also get "+" or "#".
         local c0_color49="w"
         if( c0_color47=="w" ) then
 		c0_color49="b"
@@ -2997,11 +3039,6 @@ local c0_ret9=c0_LuaChess.c0_fischer_cst_tCr(c0_move)
 			c0_ret9 = c0_ret9 .. "+"
 		end
             end
-
-        end
-        end
-        end
-        end
 
       end
 
