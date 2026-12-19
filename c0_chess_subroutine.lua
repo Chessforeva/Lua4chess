@@ -3442,7 +3442,7 @@ local c0_NMoves=""
 local c0_OName=""
 local c0_op=""
 
-c0_fmoves=string.gsub (c0_fmoves,"[0]","" )
+c0_fmoves=string.gsub(c0_fmoves,"%[0%]","")	-- Fix.dec.2026
 
 c0_i=1
 while( c0_i<12 ) do
