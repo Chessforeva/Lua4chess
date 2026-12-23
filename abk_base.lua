@@ -4,11 +4,7 @@
 -- original algorithm source: http://www.talkchess.com/forum/viewtopic.php?t=20661&postdays=0&postorder=asc&topic_view=flat&start=20
 
 
--- this loads and executes other .lua file
-function dofile (filename)
-  local f = assert(loadfile(filename))
-  return f()
-end
+-- Fix.dec.2026: the own dofile() was removed, Lua has it built in
 dofile( "c0_chess_subroutine.lua" );    -- chess logic
 
 
@@ -21,7 +17,7 @@ function readNumb(s,from,to,signed)
     i=i+1;
     b=b*256;
   end
-  if signed and string.byte(s,to)==255 then
+  if signed and string.byte(s,to)>=128 then   -- Fix.dec.2026: any negative, not only high byte 255
     r=r-b;
   end
   return r;
@@ -42,8 +38,15 @@ function getallvariants()
   local j = 0;
   node[1]=900;
   print( "Prepares list of variants");
+  if not binBase[1] then       -- Fix.dec.2026: empty or truncated book
+    print( "No moves in the book" );
+    return;
+  end
   while(ply > 0) do
     z[ply] = binBase[node[ply]-900+1];
+    if not z[ply] then       -- Fix.dec.2026: clear message for a damaged book
+      error("Bad move index in the book: " .. node[ply]);
+    end
     moves[ply]= z[ply].uci;
     
     local m=1;
@@ -69,11 +72,7 @@ function getallvariants()
         m = m + 1;
     end
         
-    j = j + 1;
-    csvrows[j] = '"' .. ml .. '","' ..  uci .. '",' ..
-        z[ply].priority .. ',' .. z[ply].cnt_games .. ',' ..
-        z[ply].won_games .. ',' .. z[ply].lost_games;
-    
+    -- Fix.dec.2026: only legal lines go to the csv file too
     local PGN = c0_LuaChess.c0_put_to_PGN(mlist);
     if c0_LuaChess.c0_errflag then
         errors = errors + 1;
@@ -81,11 +80,16 @@ function getallvariants()
         i = i + 1;
         variants[i] = PGN;
 
+        j = j + 1;
+        csvrows[j] = '"' .. ml .. '","' ..  uci .. '",' ..
+            z[ply].priority .. ',' .. z[ply].cnt_games .. ',' ..
+            z[ply].won_games .. ',' .. z[ply].lost_games;
+
         if i%100==0 then
             print(i);
         end
-    end    
-        
+    end
+
     if z[ply].first_child>0 then
         node[ply+1] =  z[ply].first_child;
         ply=ply+1;
@@ -115,7 +119,7 @@ end
 function printallvariants()
   local i=1;
   print( "Printing" );
-  while i<=table.getn(variants) do
+  while i<=#variants do      -- Fix.dec.2026: table.getn() is gone since Lua 5.2
     print(variants[i]);
     i = i + 1;
   end
@@ -124,12 +128,12 @@ end
 -- this writes to csv
 function writealltocsv()
   -- will be fast on next starting
-  local csvfile = io.open("output.csv", "w")
-  csvfile:write( "startpos_uci, move, priority, games, won, lost");
+  local csvfile = assert(io.open("output.csv", "w"))   -- Fix.dec.2026: report if not writable
+  csvfile:write( "startpos_uci,move,priority,games,won,lost");
   csvfile:write( "\n" );
   local j=1;
   print( "Writing to file: output.csv" );
-  while j<=table.getn(csvrows) do
+  while j<=#csvrows do
     csvfile:write( csvrows[j] );
     csvfile:write( "\n" );
     j = j + 1;
@@ -152,7 +156,7 @@ function readAbkFile(filename)
   while true do
     buf = in_file:read(28);
 
-    if not buf then break end;
+    if not buf or string.len(buf)<28 then break end;   -- Fix.dec.2026: skip a cut record
     k = k+1;
 
     local move_from=string.byte( buf,1);
@@ -164,9 +168,11 @@ function readAbkFile(filename)
     binBase[k]={};
     local uci=string.char(97+move_fh)..string.char(49+move_fv)..
         string.char(97+move_th)..string.char(49+move_tv);
-    local promoted=math.abs(string.byte( buf,3));
-    if promoted~=0 then
-        uci = uci .. string.sub("rnbq",promoted);
+    -- Fix.dec.2026: signed byte (1..4 or -1..-4), and take ONE letter only
+    local promoted=string.byte( buf,3);
+    if promoted>127 then promoted=256-promoted end
+    if promoted>=1 and promoted<=4 then
+        uci = uci .. string.sub("rnbq",promoted,promoted);
     end
     binBase[k].uci = uci;
     binBase[k].priority=string.byte( buf,4);
