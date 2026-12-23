@@ -223,7 +223,7 @@ function binNumb(s,p0,plen)
   local r=0;
   local b=1;
   local i=p0+plen-1;
-  if( s~=nil and i<string.len(s) ) then
+  if( s~=nil and i<=string.len(s) ) then
 	while i>=p0 do
 		r=r+(b*string.byte(s,i));
 		b = bit.lshift(b,8);
@@ -360,6 +360,8 @@ function lookupByKey(k)
 		i = j;
 	end
 
+	if( i>n ) then break end	-- key is above all keys in the book
+
 	while( i>1 and i64_eq(k, binBase[i-1].key ) ) do
 		i = i - 1;
 	end
@@ -376,7 +378,15 @@ function lookupByKey(k)
 end
 
 
+-- Polyglot stores castling as "king takes own rook",
+-- c0_LuaChess expects the king to move two squares.
+local castlings = {
+ e1h1 = { "wK", "e1g1" }, e1a1 = { "wK", "e1c1" },
+ e8h8 = { "bK", "e8g8" }, e8a8 = { "bK", "e8c8" },
+}
+
 -- returns uci move after lookup
+-- (the current position must be the one that was looked up)
 function getMove(i)
  local from = bit.band( bit.rshift( binBase[i].move, 6 ), 0x3F );
  local fv = bit.band( bit.rshift( from, 3 ), 0x7 );
@@ -389,7 +399,11 @@ function getMove(i)
  local uci = string.char(97+fh) .. string.char(49+fv) ..
 			string.char(97+th) .. string.char(49+tv);
  if(p>0 and p<5) then
-	uci = uci + string.sub("nbrq", p,p);
+	uci = uci .. string.sub("nbrq", p,p);
+ end
+ local c = castlings[uci];
+ if( c and c0_LuaChess.c0_D_what_at(string.sub(uci,1,2)) == c[1] ) then
+	uci = c[2];
  end
  return uci;
 end
